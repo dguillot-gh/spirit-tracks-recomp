@@ -1423,6 +1423,18 @@ Camera camera_between(const Camera& a, double depth_a, const Camera& b, double d
     return c;
 }
 
+bool camera_change(const Camera& a, const Camera& b, double& turn, double& moved) {
+    const Mat3 ra = to_mat3(a.r), rb = to_mat3(b.r);
+    Mat3 ia, ib, qa, qb;
+    if (!invert(ra, ia) || !invert(rb, ib) || !rotation_of(ra, qa) || !rotation_of(rb, qb)) return false;
+    const Quat pa = to_quat(qa), pb = to_quat(qb);
+    const double dot = std::fabs(pa[0] * pb[0] + pa[1] * pb[1] + pa[2] * pb[2] + pa[3] * pb[3]);
+    turn = 2 * std::acos(std::min(1.0, dot)) * 180 / 3.14159265358979323846;
+    const std::array<double, 3> ea = vec_mul({-a.t[0], -a.t[1], -a.t[2]}, ia), eb = vec_mul({-b.t[0], -b.t[1], -b.t[2]}, ib);
+    moved = std::sqrt((ea[0] - eb[0]) * (ea[0] - eb[0]) + (ea[1] - eb[1]) * (ea[1] - eb[1]) + (ea[2] - eb[2]) * (ea[2] - eb[2]));
+    return true;
+}
+
 void view_from(const Camera& game, const Camera& want, double rot[3][3], double move[3]) {
     Mat3 gi;
     if (!invert(to_mat3(game.r), gi)) {

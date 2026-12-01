@@ -502,27 +502,37 @@ void Streams::check_cut(const Scene& prev, const Scene& scene) {
     if (prev.swap != scene.swap || !camera_cut(prev.entries, scene.entries)) return;
     const double place = same_place(prev.entries, scene.entries);
     Camera from, to;
-    if (place < 0.15 || !scene_camera(prev.entries, from) || !scene_camera(scene.entries, to)) {
-        if (tracing())
-            std::fprintf(trace_, "vb %llu: camera cut, not smoothed (%.0f%% of the objects in the same place)\n",
-                         (unsigned long long)vblanks_, place * 100);
-        log("gx: camera cut at VBlank %llu, not smoothed (%.0f%% of the objects in the same place)\n",
-            (unsigned long long)vblanks_, place * 100);
-        cut_.on = false;
-        return;
-    }
+    const bool cams = scene_camera(prev.entries, from) && scene_camera(scene.entries, to);
+    double turn = 0, moved = 0;
+    if (!cams || !camera_change(from, to, turn, moved)) turn = moved = std::nan("");
     double from_depth = middle_depth_of(prev.entries), to_depth = middle_depth_of(scene.entries);
     if (std::isnan(from_depth)) from_depth = -12;
     if (std::isnan(to_depth)) to_depth = from_depth;
+    if (place < 0.15 || !cams) {
+        if (tracing())
+            std::fprintf(trace_, "vb %llu: camera cut, not smoothed (%.0f%% of the objects in the same place)\n",
+                         (unsigned long long)vblanks_, place * 100);
+        log("gx: camera cut at VBlank %llu, not smoothed (%.0f%% of the objects in the same place; turn %.0f deg, "
+            "eye moved %.1f, depth %.1f -> %.1f)\n",
+            (unsigned long long)vblanks_, place * 100, turn, moved, -from_depth, -to_depth);
+        cut_.on = false;
+        return;
+    }
     // (A cut during a transition: from where that one is now.)
     if (cut_.on) from = cut_.last, from_depth = cut_.last_depth;
+    // Both turn about the nearer of the two depths: with the points looked at far apart (a close-up of the cab, 0.6
+    // ahead, then the train 27 ahead, turned 166 degrees), moving from one pivot to the other while turning swung the
+    // eye out wide around the train. The end is still the game's camera exactly, whatever the depth.
+    if (std::fabs(to_depth) < std::fabs(from_depth)) from_depth = to_depth;
+    else to_depth = from_depth;
     cut_.on = true;
     cut_.start = vblanks_;
     cut_.from = from;
     cut_.from_depth = from_depth;
     cut_.to_depth = to_depth;
-    log("gx: camera cut at VBlank %llu smoothed (%.0f%% of the objects in the same place)\n",
-        (unsigned long long)vblanks_, place * 100);
+    log("gx: camera cut at VBlank %llu smoothed (%.0f%% of the objects in the same place; turn %.0f deg, eye moved "
+        "%.1f, depth %.1f -> %.1f)\n",
+        (unsigned long long)vblanks_, place * 100, turn, moved, -from_depth, -to_depth);
     if (tracing())
         std::fprintf(trace_, "vb %llu: camera cut smoothed (%.0f%% of the objects in the same place)\n",
                      (unsigned long long)vblanks_, place * 100);
