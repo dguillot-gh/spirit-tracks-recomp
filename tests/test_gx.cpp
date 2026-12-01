@@ -611,6 +611,28 @@ void test_cut_transition() {
     CHECK(ntr::gx::same_place(a, b) > 0.5);
 }
 
+void test_cut_transition_aimed() {
+    // The aimed transition: at its ends the game's cameras exactly; halfway, the point both look at (10 ahead, the same
+    // point) still straight ahead.
+    const auto a = orbit_scene(0), b = orbit_scene(90);
+    ntr::gx::Camera ca, cb;
+    CHECK(ntr::gx::scene_camera(a, ca) && ntr::gx::scene_camera(b, cb));
+    CHECK(ntr::gx::camera_look_fits(ca, 10, cb, 10));
+    for (double s : {0.0, 1.0}) {
+        const ntr::gx::Camera c = ntr::gx::camera_look_between(ca, 10, cb, 10, s), &want = s == 0 ? ca : cb;
+        for (int i = 0; i < 3; i++) {
+            CHECK(near(c.t[i], want.t[i], 0.001));
+            for (int j = 0; j < 3; j++) CHECK(near(c.r[i][j], want.r[i][j], 0.001));
+        }
+    }
+    const ntr::gx::Camera mid = ntr::gx::camera_look_between(ca, 10, cb, 10, 0.5);
+    const double x = 8 * mid.r[2][0] + mid.t[0], y = 8 * mid.r[2][1] + mid.t[1];
+    CHECK(near(x, 0, 0.01));
+    CHECK(near(y, 0, 0.01));
+    // A turn about the same spot does not fit: the point looked at would pass by the eye.
+    CHECK(!ntr::gx::camera_look_fits(ca, 10, ca, -10));
+}
+
 void test_identical_scenes() {
     const auto a = scene(0x1000, {{1, 0x1000}});
     auto out = a;
@@ -689,6 +711,7 @@ int main() {
     test_billboard_stays_in_the_world();
     test_apply_view();
     test_cut_transition();
+    test_cut_transition_aimed();
     test_identical_scenes();
     test_projection_aspect_cut();
     test_projection_fov_cut();

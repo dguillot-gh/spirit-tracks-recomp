@@ -1423,6 +1423,93 @@ Camera camera_between(const Camera& a, double depth_a, const Camera& b, double d
     return c;
 }
 
+namespace {
+
+// A camera's eye and the point it looks at, `depth` ahead (depth < 0: the DS looks down -z), in the world.
+bool eye_and_target(const Camera& c, double depth, std::array<double, 3>& eye, std::array<double, 3>& target) {
+    Mat3 inv;
+    if (!invert(to_mat3(c.r), inv)) return false;
+    eye = vec_mul({-c.t[0], -c.t[1], -c.t[2]}, inv);
+    const std::array<double, 3> f = vec_mul({0, 0, 1}, inv);
+    for (size_t k = 0; k < 3; k++) target[k] = eye[k] + depth * f[k];
+    return true;
+}
+
+double length(const std::array<double, 3>& v) { return std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]); }
+
+}  // namespace
+
+bool camera_look_fits(const Camera& a, double depth_a, const Camera& b, double depth_b) {
+    std::array<double, 3> ea, ta, eb, tb;
+    if (!eye_and_target(a, depth_a, ea, ta) || !eye_and_target(b, depth_b, eb, tb)) return false;
+    const double near = std::min(std::fabs(depth_a), std::fabs(depth_b));
+    if (near < 2) return false;
+    // The point looked at must stay well ahead of the eye all along (a turn about the same spot brings it through it).
+    for (int i = 0; i <= 32; i++) {
+        const double s = i / 32.0;
+        std::array<double, 3> d;
+        for (size_t k = 0; k < 3; k++) d[k] = (tb[k] - eb[k]) * s + (ta[k] - ea[k]) * (1 - s);
+        if (length(d) < 0.5 * near) return false;
+    }
+    return true;
+}
+
+Camera camera_look_between(const Camera& a, double depth_a, const Camera& b, double depth_b, double s) {
+    std::array<double, 3> ea, ta, eb, tb;
+    const Mat3 ra = to_mat3(a.r), rb = to_mat3(b.r);
+    Mat3 qa, qb;
+    if (!eye_and_target(a, depth_a, ea, ta) || !eye_and_target(b, depth_b, eb, tb) || !rotation_of(ra, qa) ||
+        !rotation_of(rb, qb) || det(qa) < 0 || det(qb) < 0)
+        return camera_between(a, depth_a, b, depth_b, s);
+    std::array<double, 3> eye, target;
+    for (size_t k = 0; k < 3; k++) eye[k] = ea[k] + (eb[k] - ea[k]) * s, target[k] = ta[k] + (tb[k] - ta[k]) * s;
+    // The up of the rotation along the shortest arc, square to the new line of sight.
+    Quat pa = to_quat(qa), pb = to_quat(qb);
+    double dot = pa[0] * pb[0] + pa[1] * pb[1] + pa[2] * pb[2] + pa[3] * pb[3];
+    if (dot < 0) {
+        for (double& v : pb) v = -v;
+        dot = -dot;
+    }
+    Quat q;
+    if (dot > 0.9999) {
+        for (size_t i = 0; i < 4; i++) q[i] = pa[i] + (pb[i] - pa[i]) * s;
+    } else {
+        const double half = std::acos(std::min(1.0, dot)), sn = std::sin(half);
+        for (size_t i = 0; i < 4; i++) q[i] = pa[i] * std::sin((1 - s) * half) / sn + pb[i] * std::sin(s * half) / sn;
+    }
+    const double ql = std::sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]);
+    for (double& v : q) v /= ql;
+    const Mat3 qs = from_quat(q);
+    // Columns of the rotation: the camera's x, y and z axes in the world (p r: the view's z is p . column 2).
+    // (+z: towards the point looked at when its depth is positive, away from it when negative, as the DS's -z ahead)
+    std::array<double, 3> z{target[0] - eye[0], target[1] - eye[1], target[2] - eye[2]};
+    const double zl = length(z);
+    if (zl < 1e-6) return camera_between(a, depth_a, b, depth_b, s);
+    const double side = depth_a + (depth_b - depth_a) * s >= 0 ? 1.0 : -1.0;
+    for (double& v : z) v *= side / zl;
+    std::array<double, 3> y{qs[0][1], qs[1][1], qs[2][1]};
+    const double yz = y[0] * z[0] + y[1] * z[1] + y[2] * z[2];
+    for (size_t k = 0; k < 3; k++) y[k] -= yz * z[k];
+    const double yl = length(y);
+    if (yl < 1e-6) return camera_between(a, depth_a, b, depth_b, s);
+    for (double& v : y) v /= yl;
+    const std::array<double, 3> x{y[1] * z[2] - y[2] * z[1], y[2] * z[0] - y[0] * z[2], y[0] * z[1] - y[1] * z[0]};
+    Mat3 look{};
+    for (size_t k = 0; k < 3; k++) look[k][0] = x[k], look[k][1] = y[k], look[k][2] = z[k];
+    // The rest (scale) of each camera's matrix in straight lines, as camera_between does.
+    const Mat3 sa = mul(ra, transpose(qa)), sb = mul(rb, transpose(qb));
+    Mat3 st{};
+    for (size_t i = 0; i < 3; i++)
+        for (size_t j = 0; j < 3; j++) st[i][j] = sa[i][j] + (sb[i][j] - sa[i][j]) * s;
+    const Mat3 r = mul(st, look);
+    const std::array<double, 3> er = vec_mul(eye, r);
+    Camera c;
+    for (int i = 0; i < 3; i++)
+        for (int j = 0; j < 3; j++) c.r[i][j] = r[size_t(i)][size_t(j)];
+    c.t[0] = -er[0], c.t[1] = -er[1], c.t[2] = -er[2];
+    return c;
+}
+
 bool camera_change(const Camera& a, const Camera& b, double& turn, double& moved) {
     const Mat3 ra = to_mat3(a.r), rb = to_mat3(b.r);
     Mat3 ia, ib, qa, qb;

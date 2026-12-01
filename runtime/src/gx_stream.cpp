@@ -520,11 +520,32 @@ void Streams::check_cut(const Scene& prev, const Scene& scene) {
     }
     // (A cut during a transition: from where that one is now.)
     if (cut_.on) from = cut_.last, from_depth = cut_.last_depth;
+    // Best, the camera keeps aiming at what it looks at, its eye and that point each in a straight line (a camera move
+    // as filmed). Not when that point would pass by the eye (a turn about the same spot): then, as below.
+    cut_.look = camera_look_fits(from, from_depth, to, to_depth);
+    if (cut_.look) {
+        cut_.on = true;
+        cut_.start = vblanks_;
+        cut_.from = from;
+        cut_.from_depth = from_depth;
+        cut_.to_depth = to_depth;
+        log("gx: camera cut at VBlank %llu smoothed, aimed (%.0f%% of the objects in the same place; turn %.0f deg, eye "
+            "moved %.1f, depth %.1f -> %.1f)\n",
+            (unsigned long long)vblanks_, place * 100, turn, moved, -from_depth, -to_depth);
+        return;
+    }
     // Both turn about the nearer of the two depths: with the points looked at far apart (a close-up of the cab, 0.6
     // ahead, then the train 27 ahead, turned 166 degrees), moving from one pivot to the other while turning swung the
     // eye out wide around the train. The end is still the game's camera exactly, whatever the depth.
     if (std::fabs(to_depth) < std::fabs(from_depth)) from_depth = to_depth;
     else to_depth = from_depth;
+    // A far turn goes straight from one eye to the other instead: turning about a point looked at swung the eye round
+    // it, across the scene (the train leaving the Tower of Spirits: 135 degrees, 146, 163). The pivot comes in to the
+    // eye between 60 and 120 degrees (depth 0: the eye in a straight line, the view turning along the shortest arc).
+    if (!std::isnan(turn)) {
+        const double k = std::clamp((120.0 - turn) / 60.0, 0.0, 1.0);
+        from_depth *= k, to_depth *= k;
+    }
     cut_.on = true;
     cut_.start = vblanks_;
     cut_.from = from;
@@ -552,7 +573,8 @@ std::vector<Entry> Streams::viewed(const std::vector<Entry>& e) {
             cut_.on = false;
         } else {
             const double ease = s * s * (3 - 2 * s);  // (smoothstep: starts and ends gently)
-            const Camera want = camera_between(cut_.from, cut_.from_depth, game, cut_.to_depth, ease);
+            const Camera want = cut_.look ? camera_look_between(cut_.from, cut_.from_depth, game, cut_.to_depth, ease)
+                                          : camera_between(cut_.from, cut_.from_depth, game, cut_.to_depth, ease);
             cut_.last = want;
             cut_.last_depth = cut_.from_depth + (cut_.to_depth - cut_.from_depth) * ease;
             double rot[3][3], move[3];

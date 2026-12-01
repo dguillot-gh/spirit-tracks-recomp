@@ -153,6 +153,7 @@ private:
     double view_depth_ = 0;  // the depth turned about (set when the view is turned on)
     struct Cut {
         bool on = false;
+        bool look = false;   // aimed at what the cameras look at (camera_look_between), else turned about a point
         uint64_t start = 0;  // the VBlank it began
         Camera from;         // the shot it leaves
         double from_depth = 0, to_depth = 0;

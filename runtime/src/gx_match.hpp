@@ -75,6 +75,12 @@ double same_place(const std::vector<Entry>& a, const std::vector<Entry>& b);
 // A camera `s` (0 to 1) of the way from `a` to `b`, each turning about the point it looks at (straight ahead at view
 // depth `depth_a` / `depth_b`): the rotation along the shortest arc, the point looked at and its depth in straight lines.
 Camera camera_between(const Camera& a, double depth_a, const Camera& b, double depth_b, double s);
+// A camera `s` of the way from `a` to `b` that keeps looking at what they look at: the eye in a straight line, the point
+// looked at (`depth_a` / `depth_b` ahead) in a straight line, aimed at it, its up from the rotation along the shortest arc.
+Camera camera_look_between(const Camera& a, double depth_a, const Camera& b, double depth_b, double s);
+// Whether camera_look_between suits a transition: the point looked at stays well ahead of the eye all along (not a
+// turn about the same spot, where it would pass through the eye and the view would flip).
+bool camera_look_fits(const Camera& a, double depth_a, const Camera& b, double depth_b);
 // How far the camera turns from `a` to `b` (degrees, the shortest arc) and how far its eye moves (world units).
 // False when either has no rotation to read.
 bool camera_change(const Camera& a, const Camera& b, double& turn, double& moved);
