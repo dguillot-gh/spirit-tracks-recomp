@@ -8,29 +8,77 @@
     // the bilinear patch in 3D, and in texture space): each small quad is nearly affine, so every rasteriser agrees,
     // and the texture stays on the surface.
     // Polygon RAM is finite (2048 polygons, 6144 vertices) and a scene that runs out of it loses its last polygons (usually
-    // the characters), so the cuts are budgeted: what the cuts of this scene have added so far, plus what the previous scene
-    // (the game draws the same scene again and again) used without them, must leave a margin.
+    // the characters: some of Zelda's on Hyrule Castle's platform), so the cuts are budgeted: what the cuts of this scene
+    // have added so far, plus what the scenes before used without them, must leave a margin.
+    // - The scenes before: the most they used, falling slowly (2 polygons and 6 vertices a scene). The game culls whole
+    //   models out of view and draws them again at once: on the castle's platform the scenes went from some 550 polygons
+    //   to 970 in one frame as a wall came back in view, and a budget on the last scene alone (or the last two: the game
+    //   may also draw two scenes in turn, one for each screen) ran out of RAM.
+    // - A scene that ran out of RAM does not tell what it needed: the next one makes no cuts, and measures it again.
+    // - A loaded save state starts from nothing known (GPU3D::DoSavestate resets the accounts).
+    // - The interpolation's replays (FfccGxReplaying, runtime/src/gx_stream.cpp) keep accounts of their own: with smooth 3D
+    //   at the display's rate a replay comes in the middle of a scene the game is still drawing, and with one set of
+    //   accounts the replay (no polygons yet: a new scene) ended that scene's and left it its own. (2026-12-01, the
+    //   castle's platform with smooth 3D "Free": out of polygon RAM 81 times in 300 frames.)
+    FfccUVBudget& ffcc_b = ffcc_uv_budget[FfccGxReplaying ? 1 : 0];
     if (!ffcc_subdividing)
     {
-        if (NumPolygons == 0)  // (a new scene)
+        if (NumPolygons == 0)  // (a new scene, or polygons culled before its first)
         {
-            if (ffcc_last_p > ffcc_added_p && ffcc_last_v > ffcc_added_v)
+            if (ffcc_b.seen)  // (the scene before is over)
             {
-                ffcc_base_p = ffcc_last_p - ffcc_added_p;
-                ffcc_base_v = ffcc_last_v - ffcc_added_v;
+                // (Logged at most once every 600 scenes, when some ran out of polygon RAM. ST_UV_DEBUG=1: each one, with the
+                // budget it was given; 2: every scene.)
+                ffcc_uv_scenes++;
+                static const int ffcc_uv_debug = std::getenv("ST_UV_DEBUG") ? std::atoi(std::getenv("ST_UV_DEBUG")) : 0;
+                if (ffcc_uv_debug >= 2)
+                    Platform::Log(LogLevel::Info, "stable UV: %s %d polygons, %d vertices, %d / %d from the cuts%s\n",
+                                  FfccGxReplaying ? "replay" : "scene", ffcc_b.last_p + 1, ffcc_b.last_v, ffcc_b.added_p,
+                                  ffcc_b.added_v, ffcc_b.full ? " (out of RAM)" : "");
+                if (ffcc_b.full)
+                {
+                    if (ffcc_uv_debug)
+                        Platform::Log(LogLevel::Info, "stable UV: %s out of polygon RAM: %d polygons, %d vertices, %d / %d from the cuts; "
+                                      "budgeted on %d / %d\n", FfccGxReplaying ? "replay" : "scene", ffcc_b.last_p,
+                                      ffcc_b.last_v, ffcc_b.added_p, ffcc_b.added_v, ffcc_b.base_p, ffcc_b.base_v);
+                    ffcc_uv_full++;
+                    if (FfccGxReplaying) ffcc_uv_full_replays++;
+                    ffcc_uv_last_full_p = ffcc_b.last_p, ffcc_uv_last_full_v = ffcc_b.last_v;
+                    ffcc_uv_last_full_added_p = ffcc_b.added_p, ffcc_uv_last_full_added_v = ffcc_b.added_v;
+                }
+                if (ffcc_uv_scenes >= 600)
+                {
+                    if (ffcc_uv_full)
+                        Platform::Log(LogLevel::Info, "stable UV: out of polygon RAM in %d of the last %d scenes (%d of them replays); "
+                                      "the last: %d polygons, %d vertices, %d / %d of them from the cuts\n",
+                                      ffcc_uv_full, ffcc_uv_scenes, ffcc_uv_full_replays, ffcc_uv_last_full_p, ffcc_uv_last_full_v,
+                                      ffcc_uv_last_full_added_p, ffcc_uv_last_full_added_v);
+                    ffcc_uv_scenes = ffcc_uv_full = ffcc_uv_full_replays = 0;
+                }
+                const int used_p = ffcc_b.last_p + 1 - ffcc_b.added_p, used_v = ffcc_b.last_v + 4 - ffcc_b.added_v;
+                if (ffcc_b.full)  // (unknown: no cuts in the next scene, which measures it)
+                    ffcc_b.base_p = 2048, ffcc_b.base_v = 6144, ffcc_b.known = false;
+                else if (!ffcc_b.known)
+                    ffcc_b.base_p = used_p, ffcc_b.base_v = used_v, ffcc_b.known = true;
+                else
+                    ffcc_b.base_p = std::max(used_p, ffcc_b.base_p - 2), ffcc_b.base_v = std::max(used_v, ffcc_b.base_v - 6);
             }
-            ffcc_added_p = ffcc_added_v = ffcc_last_p = ffcc_last_v = 0;
+            ffcc_b.added_p = ffcc_b.added_v = ffcc_b.last_p = ffcc_b.last_v = 0;
+            ffcc_b.seen = ffcc_b.full = false;
         }
         else
         {
-            ffcc_last_p = NumPolygons;
-            ffcc_last_v = NumVertices;
+            ffcc_b.last_p = NumPolygons;
+            ffcc_b.last_v = NumVertices;
+            ffcc_b.seen = true;
         }
+        if (NumPolygons >= 2048 || NumVertices + 10 > 6144) ffcc_b.full = true;  // (this one may not fit: clipped, up to 10 corners)
     }
+    const int ffcc_base_p = ffcc_b.base_p, ffcc_base_v = ffcc_b.base_v;
     if (FfccStableUV && !ffcc_subdividing && (PolygonMode & 0x1) && ((TexParam >> 26) & 0x7) != 0 && ((TexParam >> 26) & 0x7) != 1 && ((TexParam >> 26) & 0x7) != 6 &&
         ((CurPolygonAttr >> 16) & 0x1F) == 31 && ((CurPolygonAttr >> 4) & 0x3) != 3 &&
-        ffcc_added_p + 16 + ffcc_base_p + ffcc_base_p / 8 + 128 <= 2048 &&
-        ffcc_added_v + 52 + ffcc_base_v + ffcc_base_v / 8 + 384 <= 6144 && NumPolygons < 1900 && NumVertices < 5700)
+        ffcc_b.added_p + 16 + ffcc_base_p + ffcc_base_p / 8 + 128 <= 2048 &&
+        ffcc_b.added_v + 52 + ffcc_base_v + ffcc_base_v / 8 + 384 <= 6144 && NumPolygons < 1900 && NumVertices < 5700)
     {
         const Vertex* q = TempVertexBuffer;
         bool outside = false;
@@ -111,23 +159,14 @@
             // The outline stays the original four corners (the neighbouring tiles share those edges: pieces along
             // the edge would leave cracks); the inside is a grid, and the ring between them is fanned from the corners.
             const int N = FFCC_UV_GRID;
-            const u32 savedMode = PolygonMode;
-            const auto submit = [&](int count, const int (*ij)[2])
-            {
-                for (int k = 0; k < count; k++) TempVertexBuffer[k] = grid[ij[k][1]][ij[k][0]];
-                PolygonMode = count == 4 ? 1 : 0;
-                LastStripPolygon = nullptr;
-                SubmitPolygon();
-            };
-            ffcc_subdividing = true;
-            const int polys0 = (int)NumPolygons, verts0 = (int)NumVertices;
+            // The pieces, listed first: (N-2)^2 inner quads and N-1 triangles along each side.
+            struct Piece { int count; int ij[4][2]; };
+            Piece pieces[(FFCC_UV_GRID - 2) * (FFCC_UV_GRID - 2) + 4 * (FFCC_UV_GRID - 1)];
+            int npieces = 0;
             for (int j = 1; j < N - 1; j++)
             {
                 for (int i = 1; i < N - 1; i++)
-                {
-                    const int f[4][2] = {{i, j}, {i + 1, j}, {i + 1, j + 1}, {i, j + 1}};
-                    submit(4, f);
-                }
+                    pieces[npieces++] = {4, {{i, j}, {i + 1, j}, {i + 1, j + 1}, {i, j + 1}}};
             }
             const int corner[4][2] = {{0, 0}, {N, 0}, {N, N}, {0, N}};
             for (int side = 0; side < 4; side++)
@@ -148,23 +187,56 @@
                     n++;
                 }
                 // (the points run from next to b to next to a, as the sides run round the corners)
-                {
-                    const int f[3][2] = {{a[0], a[1]}, {b[0], b[1]}, {pts[0][0], pts[0][1]}};
-                    submit(3, f);
-                }
+                pieces[npieces++] = {3, {{a[0], a[1]}, {b[0], b[1]}, {pts[0][0], pts[0][1]}, {0, 0}}};
                 for (int k = 0; k + 1 < n; k++)
-                {
-                    const int f[3][2] = {{a[0], a[1]}, {pts[k][0], pts[k][1]}, {pts[k + 1][0], pts[k + 1][1]}};
-                    submit(3, f);
-                }
+                    pieces[npieces++] = {3, {{a[0], a[1]}, {pts[k][0], pts[k][1]}, {pts[k + 1][0], pts[k + 1][1]}, {0, 0}}};
+            }
+            // The console decides which way a polygon faces from its first three corners (the sign of their (x, y, w)
+            // determinant, as SubmitPolygon's culling below): every piece must face the way the whole quad does, or the
+            // ones turned round are culled and holes open in it. A bent quad (a character's: Zelda on the castle's
+            // platform) can turn some round: it is drawn whole, the way the console does.
+            const auto facing = [](const Vertex& v0, const Vertex& v1, const Vertex& v2)
+            {
+                const double a0 = v0.Position[0], a1 = v0.Position[1], a3 = v0.Position[3];
+                const double b0 = v1.Position[0], b1 = v1.Position[1], b3 = v1.Position[3];
+                const double c0 = v2.Position[0], c1 = v2.Position[1], c3 = v2.Position[3];
+                return a0 * (b1 * c3 - b3 * c1) - a1 * (b0 * c3 - b3 * c0) + a3 * (b0 * c1 - b1 * c0);
+            };
+            const double whole = facing(saved[0], saved[1], saved[2]);
+            bool same = whole != 0;
+            for (int k = 0; k < npieces && same; k++)
+            {
+                const auto& ij = pieces[k].ij;
+                const double f = facing(grid[ij[0][1]][ij[0][0]], grid[ij[1][1]][ij[1][0]], grid[ij[2][1]][ij[2][0]]);
+                same = (f > 0) == (whole > 0) && f != 0;
+            }
+            if (same)
+            {
+            const u32 savedMode = PolygonMode;
+            ffcc_subdividing = true;
+            const int polys0 = (int)NumPolygons, verts0 = (int)NumVertices;
+            for (int k = 0; k < npieces; k++)
+            {
+                for (int c = 0; c < pieces[k].count; c++) TempVertexBuffer[c] = grid[pieces[k].ij[c][1]][pieces[k].ij[c][0]];
+                PolygonMode = pieces[k].count == 4 ? 1 : 0;
+                LastStripPolygon = nullptr;
+                SubmitPolygon();
             }
             PolygonMode = savedMode;
+            // The geometry engine's timing as the quad itself leaves it (stored, or culled or clipped away), not as the last
+            // piece (a triangle) did: the cuts are only drawn, the game's timing (and what it does) must not change with them.
+            const bool stored = (int)NumPolygons > polys0;
+            PolygonPipeline = stored ? 35 : 8;
+            VertexSlotCounter = 1;
+            VertexSlotsFree = stored && (savedMode & 0x2) ? 0b11100 : 0b11110;
             ffcc_subdividing = false;
-            ffcc_added_p += (int)NumPolygons - polys0 - 1;  // (the quad itself would have used one polygon and its corners)
-            ffcc_added_v += (int)NumVertices - verts0 - 4;
+            ffcc_b.added_p += (int)NumPolygons - polys0 - 1;  // (the quad itself would have used one polygon and its corners)
+            ffcc_b.added_v += (int)NumVertices - verts0 - 4;
             for (int i = 0; i < 4; i++) TempVertexBuffer[i] = saved[i];
             LastStripPolygon = nullptr;
             return;
+            }
+            for (int i = 0; i < 4; i++) TempVertexBuffer[i] = saved[i];  // (drawn whole, below)
         }
     }
 
