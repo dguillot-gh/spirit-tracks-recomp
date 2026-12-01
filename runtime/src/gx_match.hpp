@@ -65,7 +65,9 @@ struct Camera {
 };
 // The scene's camera (its first whole load in a position mode). False when it has none.
 bool scene_camera(const std::vector<Entry>& e, Camera& c);
-// Whether the camera jumped from `a` to `b` (a cut: blend does not blend across it).
+// Whether the camera jumped from `a` to `b` (a cut: blend does not blend across it): its eye moved more than 16 units
+// (as `b` sees it), or an element of its 3x3 part more than 0.5 (a turn of some 30 degrees). (Not its translation as
+// loaded, which moves by the eye's distance from the world's origin times the turn.)
 bool camera_cut(const std::vector<Entry>& a, const std::vector<Entry>& b);
 // The share of b's objects (chunks with a place) found again where they were in `a`, in the world (0 to 1): high when
 // a cut stays in the same place, about 0 across a fade to somewhere else.
@@ -78,14 +80,28 @@ void view_from(const Camera& game, const Camera& want, double rot[3][3], double 
 
 // Blends the matrix parameters of `out` (a copy of `b`) back towards `a` by (den - num) / den, where the two streams
 // match (the same opcodes, or aligned chunks). Object matrices (position mode) have their 3x3 part blended as a
-// rotation along the shortest arc plus a linear scale/shear, and the camera as a turn about the axis it turned about
-// (so the world does not shrink while it turns); everything else is blended element-wise. Matrix commands that jumped are left as they are in `b`; if the camera jumped, nothing is blended and
-// `cut` is set.
+// rotation along the shortest arc plus a linear scale/shear, and the camera as a turn about the point it looks at (so
+// the world does not shrink while it turns; its translation worked out in the world, so it is as precise far from the
+// world's origin as near it); everything else is blended element-wise. Matrix commands that jumped are left as they
+// are in `b`; if the camera jumped (camera_cut), nothing is blended and `cut` is set.
 struct Blend {
     size_t blended = 0;  // parameters changed (0: nothing to interpolate)
     size_t snapped = 0;  // matrix commands that jumped, left as they are in `b`
     bool cut = false;
 };
+// What `blend` works from: which commands of `a` and `b` are the same, worked out once for two scenes and given to
+// every blend between them (in Free mode two or three a scene, and each worked it all out again: on the train, on an
+// Intel Mac, 2.6 of a blend's 3.4 ms, and as much again for entry_map, the same pairing, at each new scene).
+struct Match {
+    std::vector<Chunk> ca, cb;                      // chunks(a), chunks(b)
+    std::vector<std::pair<size_t, size_t>> pairs;   // chunk_pairs(a, b, ca, cb)
+    // Matrix commands outside `pairs` that place a paired object (found through the matrix chains of its draws), as
+    // (index in a, index in b).
+    std::vector<std::pair<size_t, size_t>> chains;
+    std::vector<size_t> to_a;  // entry_map(a, b)
+    double pivot = 0;          // the view depth b's camera turns about
+};
+Match match(const std::vector<Entry>& a, const std::vector<Entry>& b);
 // With `why` (debugging), it is sized as `b` and each matrix command's first entry gets how it was blended:
 // 'C' the camera, 'c' a copy of it, 'W' in the world (blend_in_world), 'w' the same but jumped, 'L' as a rotation,
 // 'E' element-wise, 'S' snapped, '=' unchanged, 'X' a camera that did not decompose; 0 where the streams do not match.
@@ -93,10 +109,13 @@ struct Blend {
 // With `older` (the scene before `a`) and `a_to_older` (entry_map(older, a)): an object that moves more than a unit
 // at a speed more than a unit off the one it had from `older` to `a` is not blended either: the game gave its slot to
 // another object (Link's village: as he walks, each slot of the forest is another tree every scene), which was drawn
-// sliding between the two. Something really moving keeps its speed and is blended.
+// sliding between the two. Something really moving keeps its speed and is blended, also faster than the 4 units a
+// scene past which an object otherwise counts as jumping (the train at full speed), as long as it keeps its speed to
+// within a quarter.
+// With `m` (match(a, b)), the pairing is not worked out again.
 Blend blend(const std::vector<Entry>& a, const std::vector<Entry>& b, std::vector<Entry>& out, int num, int den,
             std::vector<char>* why = nullptr, const std::vector<Entry>* older = nullptr,
-            const std::vector<size_t>* a_to_older = nullptr);
+            const std::vector<size_t>* a_to_older = nullptr, const Match* m = nullptr);
 
 // A view of our own (testing the camera): every whole matrix loaded in a position mode (the camera, its copies,
 // whatever the game made with the camera in it) is followed by the view-space affine transform `rot` (3x3, rows) and

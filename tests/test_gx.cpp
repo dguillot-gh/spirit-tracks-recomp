@@ -134,6 +134,24 @@ void test_slot_reused() {
     CHECK(param(out2, 0x1C, 0) == 0x4000);
 }
 
+void test_fast_steady_object() {
+    // The train at full speed: 6 units a scene, as in the scene before. Faster than an object may jump (4 units), but
+    // it keeps its speed: it is moving, and is blended (left a scene ahead, it went to and fro against the camera that
+    // follows it). Something that stood still and then moved 6 units jumped: left as it is.
+    const auto older = scene(0, {{9, 0}, {1, 0}, {2, 0x1000}});
+    const auto a = scene(0, {{9, 0}, {1, 0x6000}, {2, 0x1000}});
+    const auto b = scene(0, {{9, 0}, {1, 0xC000}, {2, 0x7000}});
+    const std::vector<size_t> map = ntr::gx::entry_map(older, a);
+    auto out = b;
+    ntr::gx::blend(a, b, out, 1, 2, nullptr, &older, &map);
+    CHECK(param(out, 0x1C, 1) == 0x9000);  // blended halfway
+    CHECK(param(out, 0x1C, 2) == 0x7000);  // jumped: as it is
+    // Without the scene before, nothing tells the train from a jump: as it is.
+    auto plain = b;
+    ntr::gx::blend(a, b, plain, 1, 2);
+    CHECK(param(plain, 0x1C, 1) == 0xC000);
+}
+
 void test_forest_slots() {
     // Three trees of the same model; as Link walks the first leaves and a fourth comes, and the game draws them in
     // the same slots: each slot is the next tree. Paired by where they stand, the trees that stay do not move at all.
@@ -177,6 +195,51 @@ void test_texture_change_still_blends() {
     ntr::gx::blend(a, b, out, 1, 2);
     CHECK(param(out, 0x1C, 1) == 0x5000);  // the new object as it is
     CHECK(param(out, 0x1C, 2) == 0x2000);  // object 2, halfway
+}
+
+void test_placement_in_a_split_chunk() {
+    // The train as Spirit Tracks draws it: its placement (a translate onto the camera) in the run of commands before
+    // its body. In `b` a sparkle is drawn just before it, between a push and a pop: the pop starts a chunk of its own,
+    // with the placement in it and no vertices, which pairs with nothing in `a`. The body is paired; its placement,
+    // found through the body's matrix chain, is blended with it (left as in `b`, the train was drawn off the blended
+    // camera's view, and jolted back on the next frame).
+    const auto train = [](int32_t x, bool sparkle) {
+        std::vector<Entry> s;
+        const auto add = [&](uint8_t op, uint32_t p) { s.push_back({op, p}); };
+        const auto draw = [&](uint32_t attr) {
+            add(0x29, attr), add(0x40, 0), add(0x23, 0x00100010), add(0x23, 0x10), add(0x41, 0);
+        };
+        add(0x10, 2);
+        const uint32_t camera[12] = {0x1000, 0, 0, 0, 0x1000, 0, 0, 0, 0x1000, 0, 0, 0};
+        for (uint32_t p : camera) add(0x17, p);
+        add(0x13, 0);
+        add(0x14, 0);  // restore the camera
+        draw(1);       // something before the train
+        if (sparkle) {
+            add(0x11, 0);
+            add(0x1C, 0x800), add(0x1C, 0), add(0x1C, 0);
+            draw(7);
+            add(0x12, 1);
+        }
+        add(0x29, 2);
+        add(0x1C, uint32_t(x)), add(0x1C, 0), add(0x1C, 0);  // the train's placement
+        add(0x29, 3);
+        add(0x10, 3), add(0x10, 2);  // (a matrix mode after other work: the body's chunk starts here)
+        draw(4);                     // the train's body
+        add(0x50, 0);
+        return s;
+    };
+    const auto a = train(0x1000, false), b = train(0x3000, true);
+    auto out = b;
+    ntr::gx::blend(a, b, out, 1, 2);
+    CHECK(param(out, 0x1C, 0) == 0x800);   // the sparkle as it is
+    CHECK(param(out, 0x1C, 1) == 0x2000);  // the train halfway
+    // Its placement is mapped to a's (entry_map: where the object was the scene before, for its speed).
+    size_t placement = 0;
+    for (size_t i = 0, n = 0; i < b.size(); i += ntr::gx::entry_count(b[i].op))
+        if (b[i].op == 0x1C && n++ == 1) placement = i;
+    const auto to_a = ntr::gx::entry_map(a, b);
+    CHECK(to_a[placement] < a.size() && a[to_a[placement]].op == 0x1C && a[to_a[placement]].param == 0x1000);
 }
 
 void test_chunk_alignment_sprites() {
@@ -299,17 +362,33 @@ void test_camera_turns() {
     CHECK(near(row_length(m, 0), 1, 0.001));
 }
 
-// A camera orbiting a target at (0, 0, 8): turned by `yaw` about y, always 10 units in front of it.
-std::vector<Entry> orbit_scene(double yaw) {
+// A camera orbiting a target at (ox, 0, oz + 8): turned by `yaw` about y, always 10 units in front of it. The target
+// (the object) is drawn there, in the middle of the picture, as Link or the train is.
+std::vector<Entry> orbit_at(double yaw, double ox, double oz) {
     auto s = turning_scene(0, 1, yaw);
-    const double r = yaw * 3.14159265358979323846 / 180, c = std::cos(r), n = std::sin(r);
-    // R (rows): (c, 0, -n), (0, 1, 0), (n, 0, c); the target drawn at (0, 0, 10): t = (0, 0, 10) - T R.
-    const double tx = -(8 * n), tz = 10 - (8 * c);
-    const double t[3] = {tx, 0, tz};
-    int seen = 0;
-    for (auto& e : s)
+    // R (rows): (c, 0, -n), (0, 1, 0), (n, 0, c) as loaded (rounded); the target T drawn at (0, 0, 10): t = (0, 0, 10) -
+    // T R, worked out from the rounded R as the game's MTX_LookAt does (far from the origin, the exact R would not draw
+    // T where the rounded one does).
+    const double r = yaw * 3.14159265358979323846 / 180;
+    const double c = std::lround(std::cos(r) * 4096) / 4096.0, n = std::lround(std::sin(r) * 4096) / 4096.0;
+    const double tz0 = oz + 8;
+    const double t[3] = {-(ox * c + tz0 * n), 0, 10 - (-ox * n + tz0 * c)};
+    const double target[3] = {ox, 0, tz0};
+    int seen = 0, object = 0;
+    for (auto& e : s) {
         if (e.op == 0x17 && seen++ >= 9) e.param = uint32_t(int32_t(std::lround(t[seen - 10] * 4096)));
+        if (e.op == 0x19 && object++ >= 9) e.param = uint32_t(int32_t(std::lround(target[object - 10] * 4096)));
+    }
     return s;
+}
+std::vector<Entry> orbit_scene(double yaw) { return orbit_at(yaw, 0, 0); }
+
+// Where the n-th 0x17 load of `s` draws the world point p (x, y, z).
+std::array<double, 3> drawn_at(const std::vector<Entry>& s, int n, double px, double py, double pz) {
+    const auto m = linear(s, 0x17, n);
+    std::array<double, 3> v;
+    for (int k = 0; k < 3; k++) v[k] = px * m[k] + py * m[3 + k] + pz * m[6 + k] + int32_t(param(s, 0x17, n, 9 + k)) / 4096.0;
+    return v;
 }
 
 void test_camera_orbit() {
@@ -345,6 +424,69 @@ std::vector<Entry> follow_scene(double yaw, double x) {
             break;
         }
     return s;
+}
+
+void test_far_camera_turn_is_not_a_cut() {
+    // On the train, hundreds of units from the world's origin: the camera turning 3 degrees round the train moves the
+    // translation it is loaded with by some 37 units (the origin's place in the view), but its eye by half a unit. It is
+    // not a cut: blended, and no smooth-cut transition starts.
+    const auto a = orbit_at(0, 600, -400), b = orbit_at(3, 600, -400);
+    CHECK(!ntr::gx::camera_cut(a, b));
+    auto out = b;
+    const auto r = ntr::gx::blend(a, b, out, 1, 2);
+    CHECK(!r.cut);
+    CHECK(r.blended > 0);
+    // A real cut (the eye 40 units away) still is one.
+    CHECK(ntr::gx::camera_cut(orbit_at(0, 600, -400), orbit_at(0, 640, -400)));
+}
+
+void test_scaled_camera_slide() {
+    // A camera that does not turn is a cut exactly when its translation moves more than 16 units, as before, whatever
+    // its scale: one that draws at 1/16 sliding 2 units in the view (32 in its world) is not a cut; 20 units is.
+    const auto load = [](int32_t x) {
+        std::vector<Entry> s;
+        s.push_back({0x10, 2});
+        const uint32_t m[12] = {0x100, 0, 0, 0, 0x100, 0, 0, 0, 0x100, uint32_t(x), 0, 0};
+        for (uint32_t v : m) s.push_back({0x17, v});
+        s.push_back({0x40, 0}), s.push_back({0x23, 0x00100010}), s.push_back({0x23, 0x10}), s.push_back({0x41, 0});
+        s.push_back({0x50, 0});
+        return s;
+    };
+    CHECK(!ntr::gx::camera_cut(load(0), load(0x2000)));
+    CHECK(ntr::gx::camera_cut(load(0), load(0x14000)));
+}
+
+void test_far_small_turn_precise() {
+    // A turn of 1 to 4 degrees a scene (most of the train's): the camera turns about the target, which stays 10 units
+    // straight ahead, as precisely far from the origin as near it. (Blended element-wise, the 3x3 part's rounding times
+    // the distance to the origin put the camera a tenth of a unit off in every blended frame: pixels of jitter.)
+    for (double deg : {1.0, 2.5, 4.0}) {
+        for (double far : {0.0, 700.0}) {
+            const auto a = orbit_at(0, far, -far * 0.6), b = orbit_at(deg, far, -far * 0.6);
+            auto out = b;
+            CHECK(!ntr::gx::blend(a, b, out, 1, 2).cut);
+            const auto v = drawn_at(out, 0, far, 0, -far * 0.6 + 8);
+            CHECK(near(v[0], 0, 0.003));
+            CHECK(near(v[1], 0, 0.003));
+            CHECK(near(v[2], 10, 0.003));
+            CHECK(near(yaw_of(linear(out, 0x17)), deg / 2, 0.05));
+        }
+    }
+}
+
+void test_far_view_precise() {
+    // A view of our own (and a smooth cut's transition) far from the origin: the target lands where the view puts it,
+    // within a 1/4096 step or so, whatever the rounding of the turned camera.
+    auto s = orbit_at(10, 600, -400);
+    const double k = 3.14159265358979323846 / 180, c = std::cos(7 * k), n = std::sin(7 * k);
+    const double rot[3][3] = {{c, 0, -n}, {0, 1, 0}, {n, 0, c}};
+    const double move[3] = {0.5, 0, 1};
+    ntr::gx::apply_view(s, rot, move);
+    // the target was at (0, 0, 10) in the view: now at (0, 0, 10) rot + move
+    const auto v = drawn_at(s, 0, 600, 0, -392);
+    CHECK(near(v[0], 10 * n + 0.5, 0.002));
+    CHECK(near(v[1], 0, 0.002));
+    CHECK(near(v[2], 10 * c + 1, 0.002));
 }
 
 void test_camera_follows_moving_target() {
@@ -525,16 +667,22 @@ int main() {
     test_camera_cut();
     test_teleport();
     test_slot_reused();
+    test_fast_steady_object();
     test_forest_slots();
     test_chunk_alignment();
     test_chunk_alignment_sprites();
     test_texture_change_still_blends();
+    test_placement_in_a_split_chunk();
     test_rotation_slerp();
     test_rotation_with_scale();
     test_rotation_snap();
     test_degenerate_falls_back();
     test_camera_turns();
     test_camera_orbit();
+    test_far_camera_turn_is_not_a_cut();
+    test_scaled_camera_slide();
+    test_far_small_turn_precise();
+    test_far_view_precise();
     test_camera_follows_moving_target();
     test_camera_copies();
     test_camera_copy_not_aligned();

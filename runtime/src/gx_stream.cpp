@@ -268,7 +268,18 @@ void Streams::on_vblank(bool flushed) {
     prev_ = std::move(scene);
     have_prev_ = true;
     prev_flushed_ = flushed;
-    if (want_older()) prev_to_older_ = have_older_ ? entry_map(older_.entries, prev_.entries) : std::vector<size_t>{};
+    if (want_older()) {
+        if (!have_older_) {
+            prev_to_older_.clear();
+        } else if (matched(older_, prev_)) {  // (interpolate_scene paired them just now)
+            prev_to_older_ = match_.to_a;
+        } else if (display_rate) {  // (render_between blends these two)
+            match_ = match(older_.entries, prev_.entries), match_a_ = older_.vblank, match_b_ = prev_.vblank;
+            prev_to_older_ = match_.to_a;
+        } else {
+            prev_to_older_ = entry_map(older_.entries, prev_.entries);
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -369,8 +380,10 @@ void Streams::interpolate_scene(const Scene& prev, const Scene& scene) {
     std::vector<Entry> entries = scene.entries;
     std::vector<char> why;
     const bool continuous = !prev_to_older_.empty();  // (prev_ is `prev` here; older_ the scene before it)
+    // (Kept: once `scene` is prev_, its entry map to `prev` is prev_to_older_.)
+    match_ = match(prev.entries, scene.entries), match_a_ = prev.vblank, match_b_ = scene.vblank;
     const Blend b = blend(prev.entries, scene.entries, entries, gap - 1, gap, tracing() ? &why : nullptr,
-                          continuous ? &older_.entries : nullptr, continuous ? &prev_to_older_ : nullptr);
+                          continuous ? &older_.entries : nullptr, continuous ? &prev_to_older_ : nullptr, &match_);
     if (tracing()) {
         std::fprintf(trace_, "vb %llu: blend %d/%d (gap %d): %zu params, %zu snapped%s, %s opcodes\n",
                      (unsigned long long)vblanks_, gap - 1, gap, gap, b.blended, b.snapped, b.cut ? ", CUT" : "",
@@ -421,7 +434,8 @@ uint32_t Streams::render_between(double x, const std::function<uint32_t()>& rend
         std::vector<char> why;
         const bool continuous = !older_to_oldest_.empty();
         const Blend b = blend(older_.entries, prev_.entries, entries, int(since / gap * kDen), kDen, tracing() ? &why : nullptr,
-                              continuous ? &oldest_.entries : nullptr, continuous ? &older_to_oldest_ : nullptr);
+                              continuous ? &oldest_.entries : nullptr, continuous ? &older_to_oldest_ : nullptr,
+                              matched(older_, prev_) ? &match_ : nullptr);
         if (tracing()) {
             std::fprintf(trace_, "vb %llu x %.2f: between, t %.3f (gap %d): %zu params, %zu snapped%s\n",
                          (unsigned long long)vblanks_, x, since / gap, gap, b.blended, b.snapped, b.cut ? ", CUT" : "");
@@ -449,6 +463,11 @@ uint32_t Streams::render_between(double x, const std::function<uint32_t()>& rend
     }
     // Nothing to blend (a cut, a long gap, or the scene fully shown): the latest scene as it is. From the frame after
     // it arrived, that is what the emulated frame shows (the DS composites the 3D rendered during the frame before).
+    // During the frame it arrived in, the emulated frame still shows the scene before it, and the latest one goes on
+    // screen early only if it is for the same screen. When the game draws its 3D on both screens in turn (the intro:
+    // a scene for each screen every other frame, the other screen kept by a display capture), it is the other
+    // screen's: drawn on this one, both screens showed the same view.
+    if (vblanks_ <= prev_.vblank && !(have_older_ && older_.swap == prev_.swap)) return 0;
     if (view_active() && !prev_.start.empty()) {  // (from a view of our own: replayed)
         replay_viewed(prev_);
         out = render();
@@ -659,28 +678,34 @@ void Streams::add_probe(const Scene& a_scene, const Scene& scene) {
 
 // One command per line, with the matrix mode and the parameters that differ from the previous scene marked.
 void Streams::dump(const Scene& prev, const Scene& scene) {
-    FILE* f = std::fopen("gx_scene.txt", "w");
-    if (!f) return;
-    const bool same = same_opcodes(prev.entries, scene.entries);
-    std::fprintf(f, "# scene at VBlank %llu (previous at %llu), %zu entries, %s opcodes as the previous\n",
-                 (unsigned long long)scene.vblank, (unsigned long long)prev.vblank, scene.entries.size(),
-                 same ? "same" : "different");
-    uint32_t mode = 0;
-    for (size_t i = 0; i < scene.entries.size();) {
-        const uint8_t op = scene.entries[i].op;
-        if (op == 0x10) mode = scene.entries[i].param & 3;
-        const size_t n = std::min<size_t>(entry_count(op), scene.entries.size() - i);
-        std::fprintf(f, "%6zu m%u %02x", i, mode, op);
-        for (size_t k = 0; k < n; k++) {
-            const uint32_t p = scene.entries[i + k].param;
-            const bool changed = same && prev.entries[i + k].param != p;
-            std::fprintf(f, " %s%08x", changed ? "*" : "", p);
+    // The scene, and the one before it in gx_scene_prev.txt (the pair blend() works on), in the same format.
+    const auto write = [&](const char* path, const Scene& s, const Scene* before) {
+        FILE* f = std::fopen(path, "w");
+        if (!f) return;
+        const bool same = before && same_opcodes(before->entries, s.entries);
+        std::fprintf(f, "# scene at VBlank %llu (previous at %llu), %zu entries, %s opcodes as the previous\n",
+                     (unsigned long long)s.vblank, (unsigned long long)(before ? before->vblank : 0), s.entries.size(),
+                     same ? "same" : "different");
+        uint32_t mode = 0;
+        for (size_t i = 0; i < s.entries.size();) {
+            const uint8_t op = s.entries[i].op;
+            if (op == 0x10) mode = s.entries[i].param & 3;
+            const size_t n = std::min<size_t>(entry_count(op), s.entries.size() - i);
+            std::fprintf(f, "%6zu m%u %02x", i, mode, op);
+            for (size_t k = 0; k < n; k++) {
+                const uint32_t p = s.entries[i + k].param;
+                const bool changed = same && before->entries[i + k].param != p;
+                std::fprintf(f, " %s%08x", changed ? "*" : "", p);
+            }
+            std::fprintf(f, "\n");
+            i += n;
         }
-        std::fprintf(f, "\n");
-        i += n;
-    }
-    std::fclose(f);
-    log("gx: wrote gx_scene.txt (VBlank %llu)\n", (unsigned long long)scene.vblank);
+        std::fclose(f);
+    };
+    write("gx_scene.txt", scene, &prev);
+    write("gx_scene_prev.txt", prev, nullptr);
+    log("gx: wrote gx_scene.txt and gx_scene_prev.txt (VBlanks %llu and %llu)\n", (unsigned long long)scene.vblank,
+        (unsigned long long)prev.vblank);
 }
 
 void Streams::report(uint64_t frame) {

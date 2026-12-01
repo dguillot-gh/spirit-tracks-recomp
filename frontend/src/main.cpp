@@ -573,7 +573,8 @@ public:
         // (Smooth 3D, free: pace() shows the frames, on a clock of their own.)
         free_ = gl_ && rt_->video().display_rate;
         if (!free_) set_vsync(false);
-        if (gl_ && !s_.paused.load() && !free_) draw(frame);  // (in the background the window may be gone)
+        // (60 fps or off: pace() shows it, at the start of the next emulated frame: show_due.)
+        draw_due_ = gl_ && !s_.paused.load() && !free_;  // (in the background the window may be gone)
 
         // Input for the next frame: the player's, plus any script steps active then.
         // (A scripted run takes only the script's input, so it does the same thing whatever happens in the window.)
@@ -1070,6 +1071,7 @@ private:
         if (unpaced_ || st::pad::unpaced.load() || s_.fast_forward.load()) {
             set_vsync(false);
             if (show) draw(last_);
+            show_due();
             next_ = now;
             work_start_ = clock::now();
             return;
@@ -1077,10 +1079,34 @@ private:
         const auto period = std::chrono::duration_cast<clock::duration>(std::chrono::duration<double>(kFrameSeconds));
         if (next_.time_since_epoch().count() == 0 || now - next_ > std::chrono::milliseconds(100)) next_ = now;
         next_ += period;
-        if (show) present_until(next_, next_ - period);
-        if (next_ > now) SDL_DelayPrecise(uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(next_ - now).count()));
+        // Free: this emulated frame is on screen during the next one (a frame behind), and every frame shown then is
+        // drawn here, before the next one is emulated. Shown during its own emulated frame, a frame due while the
+        // next was being emulated waited for it: on an Intel Mac, emulating takes 4 to 16 ms, and the frames went out
+        // 5 to 30 ms apart, blended to moments up to 10 ms off.
+        if (show) present_until(next_ + period, next_);
+        // (The time again: present_until waits for its frames and draws them. From `now`, the wait slept that long
+        // again.)
+        const auto before_wait = clock::now();
+        if (next_ > before_wait)
+            SDL_DelayPrecise(uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(next_ - before_wait).count()));
         work_start_ = clock::now();
+        show_due();
     }
+
+    // 60 fps or off: the emulated frame, shown at the start of the next one (pace), on the DS's even 59.83 Hz step.
+    // Shown as soon as it was made, it went out 4 to 16 ms into its frame, as long as emulating it took (on an Intel
+    // Mac: a scene with interpolation, then one without), and the screen's refreshes caught the frames unevenly: some
+    // twice, some never (40 to 54% of the refreshes off by more than 4 ms).
+    void show_due() {
+        if (!draw_due_) return;
+        draw_due_ = false;
+        if (s_.paused.load()) return;
+        draw(last_);
+        if (pace_log_)
+            std::fprintf(pace_log_, "D %llu %.3f\n", (unsigned long long)frames_,
+                         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - pace_t0_).count());
+    }
+    bool draw_due_ = false;
 
     // Smooth 3D, free: frames shown on a clock of their own (the chosen rate, or the screen's), whatever the DS's
     // 59.83 Hz. One at `t` between this emulated frame (`shown`, when it would be on screen) and the next shows the
@@ -1157,8 +1183,9 @@ private:
     std::array<int, 2> cinema_sent_{0, 0};
     bool vsync_on_ = false;
     // Debugging: ST_PACE_TRACE=<file> logs every frame shown in Free mode (emulated frame, when its work began and when
-    // the swap returned, its planned moment and the emulated frame's, x, blended, swap-paced; milliseconds) and each
-    // emulated frame's work ("E <frame> <ms>"; tools/pace_report.py sums it up);
+    // the swap returned, its planned moment and the emulated frame's, x, blended, swap-paced; milliseconds), every
+    // frame shown otherwise ("D <frame> <ms>": when its swap returned) and each emulated frame's work
+    // ("E <frame> <ms>"; tools/pace_report.py sums it up, tools/display_report.py says what the screen shows);
     // ST_PACE_FINISH=1 waits for each swap to complete (glFinish).
     std::FILE* pace_log_ = std::getenv("ST_PACE_TRACE") ? std::fopen(std::getenv("ST_PACE_TRACE"), "w") : nullptr;
     bool pace_finish_ = std::getenv("ST_PACE_FINISH") != nullptr;
