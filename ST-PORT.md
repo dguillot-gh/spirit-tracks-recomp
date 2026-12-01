@@ -175,9 +175,67 @@ scene, this blend, the next scene), how much its step changes, in screen pixels,
   stays straight ahead. A camera following a moving train has no world point that stands still in the view, so the
   least-squares turning axis (kept when nothing is in the middle) landed anywhere and the train wobbled in the
   middle of the picture. (Unit test: the train moves 2 units while the camera turns 24 degrees; halfway it is dead
-  ahead.) Not checked on the train in the game yet.
+  ahead.) Not checked on the train in the game yet. (2026-12-01: the least-squares fit is gone, see "the camera
+  jittered while turning" below.)
 - Hyrule Castle's platform: the rails scroll with the ground and walls (measured on screenshots, with and without
   interpolation), about 10% faster than the castle wall behind them: parallax, not a bug.
+
+## Interpolation: the camera jittered while turning on the train (fixed 2026-12-01)
+
+With interpolation on (60 fps or Free) the picture jittered while the camera turned round the train or followed it
+round a curve; not without. `tests/test_gx_jitter.cpp` measures it: synthetic scenes made the way the game makes them
+(NNS G3D loads the camera, `MTX_LookAt` in fx32, before every model and multiplies the model's place onto it), run
+through `gx::blend` as the runtime runs them (smooth cuts on, the default), each frame shown projected and compared
+with the exact motion at its moment; the jitter is how much that error changes from one frame shown to the next.
+Three causes, all in `gx_match.cpp`:
+
+- **False cuts.** A cut was a camera whose translation, as loaded, moved more than 16 units. That translation is
+  where the world's origin is in the view: it moves by the eye's distance from the origin times the turn. On the
+  train, hundreds of units from the origin, a turn of a degree or two in a scene moved it more than 16 units, so
+  every scene of a turn was a cut: shown as it was (30 fps steps among the 60 fps ones), and with smooth cuts each
+  one began a 0.7 s transition from the scene before: the view stood still while the camera turned, then caught up
+  (in the test, up to 250 pixels behind). Probably the "shot change on the train" with 19% of its objects in the same
+  place (7a9281f). A cut is now the eye moving more than 16 units as the new camera sees it (for a camera that does
+  not turn, the change of its translation, as before), or the 3x3 part more than 0.5 in an element
+  (`camera_jumped`, used by `blend` and `camera_cut`).
+- **The camera blended element-wise, imprecisely.** `blend_camera` fitted the axis the camera turned about by least
+  squares before anything else, and that fit's determinant test (1e-12) failed for any turn under about 5.5 degrees
+  a scene: nearly every turn on the train fell back to element-wise blending. Far from the origin that is imprecise:
+  the 3x3 part's rounding (half a 1/4096 step) times the eye's distance from the origin (0.09 unit at 720 units) put
+  the eye up to a tenth of a unit off, another way in every blended frame (1 to 4 pixels). The camera now always
+  turns about the point it looks at (the middle of the picture; with nothing there, the median depth of what is on
+  screen, `pivot_depth`; with nothing on screen, the eye), its translation worked out from that point in the world
+  once the 3x3 part is rounded. `apply_view` (smooth-cut transitions, the view of our own) makes up for the camera's
+  rounding the same way, at its eye.
+- **The fast train left a scene ahead.** An object moving more than 4 units in a scene counted as jumping and was
+  drawn as in the new scene, ahead of the camera following it: at full speed the train would go to and fro by half a
+  scene's travel. Something that keeps its speed (within a quarter of it, from the scene before) is now blended,
+  multiplied onto the camera or loaded whole.
+
+Jitter, pixels at 1x (rms / max), before -> after; 720 units from the origin unless said (near the origin the turns
+measured 0.04 to 0.12 rms already before):
+
+| Scenario | 60 fps | Free 45 | Free 50 | Free 60 | Free 120 |
+|---|---|---|---|---|---|
+| Turning round the train (150 degrees in 1.5 s) | 4.55 / 21.7 -> 0.08 / 0.32 | 5.90 / 28.0 -> 0.04 / 0.23 | 5.27 / 25.2 -> 0.06 / 0.28 | 4.45 / 20.6 -> 0.05 / 0.28 | 2.38 / 11.2 -> 0.04 / 0.19 |
+| A curve, the camera following (lag 20 VBlanks) | 3.21 / 19.9 -> 0.05 / 0.17 | 3.96 / 19.5 -> 0.04 / 0.13 | 3.77 / 21.9 -> 0.04 / 0.14 | 3.41 / 20.9 -> 0.04 / 0.14 | 2.29 / 20.8 -> 0.03 / 0.10 |
+| Turning, nothing in the middle of the picture | 0.53 / 1.50 -> 0.03 / 0.11 | 0.72 / 2.91 -> 0.03 / 0.09 | 0.66 / 2.50 -> 0.03 / 0.10 | 0.69 / 2.55 -> 0.03 / 0.09 | 0.66 / 3.63 -> 0.02 / 0.08 |
+| A curve at 5 units a scene (near the origin) | 29.0 / 52.5 -> 0.10 / 0.90 | 25.5 / 82.2 -> 0.06 / 0.70 | 26.0 / 86.7 -> 0.06 / 0.81 | 27.2 / 70.0 -> 0.05 / 0.88 | 21.8 / 88.0 -> 0.05 / 0.55 |
+
+Before, the first two counted 386 and 622 camera cuts over the five runs, and started 190 and 305 transitions; now
+none. After, every scenario is at the level of the game's own fx32 scenes (some 0.05 pixel off the exact picture),
+near the origin and far from it alike. `test_gx_jitter` prints this table and fails over 0.25 rms or 1.5 max.
+
+What the test leaves out:
+- The screen. A Free frame shows its moment but appears at the next refresh: at 45 or 50 frames a second on a 60 Hz
+  screen some frames stay one refresh longer than others, whatever the blending: at the turn's top speed (150
+  degrees a second) 3.6 and 3.1 pixels rms (8 to 10 max) of judder from that alone; 1.8 on a 120 Hz screen; none for
+  45 on 90 Hz, 60 on 60 or 120 Hz, 120 on 120 Hz.
+- The 2D layers: engine A's backgrounds scroll at the game's 30 Hz and are not blended (sprites are). If the sky or
+  the distance behind the train is a 2D layer, it still steps against the 3D. `ST_GX_TRACE` logs both engines'
+  scroll registers every VBlank, to check.
+- Not checked in the game yet. In log.txt, the false cuts were the `gx: camera cut at VBlank ... smoothed` lines
+  written while turning on the train: there should be none now.
 
 ## A view of our own (testing the camera, 2026-11-30)
 
