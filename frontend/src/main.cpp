@@ -2265,6 +2265,13 @@ int main(int argc, char** argv) {
         if (shared.foreground_event.exchange(false)) {
             if (audio) SDL_ResumeAudioStreamDevice(audio);
         }
+#else
+        // Silent while another window is in front (the stream keeps flowing, so the game's pace does not change).
+        if (audio) {
+            static int muted = -1;
+            const int unfocused = (SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS) ? 0 : 1;
+            if (unfocused != muted) SDL_SetAudioStreamGain(audio, unfocused ? 0.0f : 1.0f), muted = unfocused;
+        }
 #endif
         SDL_Event e;
         int win_pw = 1, win_ph = 1;
