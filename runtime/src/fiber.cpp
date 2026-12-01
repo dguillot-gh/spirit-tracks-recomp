@@ -46,9 +46,10 @@ void fiber_destroy(Fiber* f) {
 
 }  // namespace ntr
 
-#elif defined(__aarch64__) && (defined(__ANDROID__) || defined(__APPLE__))
+#elif (defined(__aarch64__) && (defined(__ANDROID__) || defined(__APPLE__))) || (defined(__x86_64__) && defined(__APPLE__))
 // Android's C library has no makecontext/swapcontext (and macOS's are deprecated): a small context switch of our own. A suspended fiber's stack
-// holds its callee-saved registers (AAPCS64: x19-x30, d8-d15); its stack pointer is all a Fiber keeps.
+// holds its callee-saved registers (AAPCS64: x19-x30, d8-d15; x86-64 System V: rbx, rbp, r12-r15, MXCSR and the
+// x87 control word); its stack pointer is all a Fiber keeps.
 #include <cstdint>
 
 #ifdef __APPLE__  // (Mach-O: C symbols take a leading underscore; no .type / .size)
@@ -65,6 +66,42 @@ extern "C" void ntr_fiber_swap(void** save_sp, void* new_sp);
 extern "C" void ntr_fiber_start();
 extern "C" void ntr_fiber_run(void* fiber);
 
+#if defined(__x86_64__)
+// Intel Macs. save_sp in rdi, new_sp in rsi. The frame, from the saved stack pointer up: MXCSR (low 4 bytes) and the
+// x87 control word, r15, r14, r13, r12, rbx, rbp, then the return address.
+__asm__(
+    ".text\n"
+    ".p2align 4\n"
+    ".global " NTR_SYM(ntr_fiber_swap) "\n"
+    NTR_SYM(ntr_fiber_swap) ":\n"
+    "  pushq %rbp\n"
+    "  pushq %rbx\n"
+    "  pushq %r12\n"
+    "  pushq %r13\n"
+    "  pushq %r14\n"
+    "  pushq %r15\n"
+    "  subq $8, %rsp\n"
+    "  stmxcsr (%rsp)\n"
+    "  fnstcw 4(%rsp)\n"
+    "  movq %rsp, (%rdi)\n"
+    "  movq %rsi, %rsp\n"
+    "  ldmxcsr (%rsp)\n"
+    "  fldcw 4(%rsp)\n"
+    "  addq $8, %rsp\n"
+    "  popq %r15\n"
+    "  popq %r14\n"
+    "  popq %r13\n"
+    "  popq %r12\n"
+    "  popq %rbx\n"
+    "  popq %rbp\n"
+    "  ret\n"
+    // A new fiber's first switch "returns" here with its Fiber in rbx (and rsp 16-byte aligned, ready for a call).
+    ".global " NTR_SYM(ntr_fiber_start) "\n"
+    NTR_SYM(ntr_fiber_start) ":\n"
+    "  movq %rbx, %rdi\n"
+    "  call " NTR_SYM(ntr_fiber_run) "\n"
+    "  ud2\n");
+#else
 __asm__(
     ".text\n"
     ".p2align 2\n"
@@ -106,6 +143,7 @@ __asm__(
     "  bl " NTR_SYM(ntr_fiber_run) "\n"
     "  brk #0\n"
     NTR_SIZE(ntr_fiber_start));
+#endif
 
 namespace ntr {
 
@@ -134,6 +172,17 @@ Fiber* fiber_create(std::size_t stack_size, FiberEntry entry, void* arg) {
     f->arg = arg;
     f->stack = std::malloc(stack_size);
     if (!f->stack) std::abort();
+#if defined(__x86_64__)
+    // The first switch to it pops this frame: default MXCSR and x87 control word, rbx = the Fiber, rbp = 0 (end of the
+    // frame chain), then "returns" to the start stub with rsp 16-byte aligned. The top slot is left as padding.
+    uintptr_t top = (reinterpret_cast<uintptr_t>(f->stack) + stack_size) & ~uintptr_t(15);
+    uint64_t* frame = reinterpret_cast<uint64_t*>(top - 80);
+    for (int i = 0; i < 10; i++) frame[i] = 0;
+    frame[0] = 0x1F80u | (uint64_t(0x037Fu) << 32);                 // MXCSR, x87 control word
+    frame[5] = reinterpret_cast<uint64_t>(f);                       // rbx
+    frame[6] = 0;                                                    // rbp
+    frame[7] = reinterpret_cast<uint64_t>(&ntr_fiber_start);        // return address
+#else
     // The first switch to it pops this frame: x19 = the Fiber, x29 = 0 (end of the frame chain), x30 = the start stub.
     uintptr_t top = (reinterpret_cast<uintptr_t>(f->stack) + stack_size) & ~uintptr_t(15);
     uint64_t* frame = reinterpret_cast<uint64_t*>(top - 160);
@@ -141,6 +190,7 @@ Fiber* fiber_create(std::size_t stack_size, FiberEntry entry, void* arg) {
     frame[0] = reinterpret_cast<uint64_t>(f);                       // x19
     frame[10] = 0;                                                   // x29
     frame[11] = reinterpret_cast<uint64_t>(&ntr_fiber_start);       // x30
+#endif
     f->sp = frame;
     return f;
 }
