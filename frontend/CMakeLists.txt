@@ -71,7 +71,7 @@ if(ANDROID)
   endif()
 
   # SDL's Android activity loads the program as libmain.so and calls its SDL_main.
-  add_library(main SHARED src/main.cpp src/game_module.cpp src/st_hooks.cpp src/st_stick.cpp src/st_pad.cpp src/st_text.cpp
+  add_library(main SHARED src/main.cpp src/game_module.cpp src/st_hooks.cpp src/st_stick.cpp src/st_pad.cpp src/st_text.cpp src/st_voice.cpp
               ${ST_HD_FONT_SRC} src/png.cpp src/android_bridge.cpp src/second_display.cpp src/gl_present.cpp src/gles_compat.cpp src/log_file.cpp src/button_map.cpp src/st_actions.cpp)
   target_include_directories(main PRIVATE src ${CMAKE_SOURCE_DIR}/third_party/stb)
   target_compile_options(main PRIVATE -O2)
@@ -140,7 +140,7 @@ else()
 endif()
 
 # ---- the program ----
-add_executable(SpiritTracks src/main.cpp src/game_module.cpp src/st_hooks.cpp src/st_stick.cpp src/st_pad.cpp src/st_text.cpp
+add_executable(SpiritTracks src/main.cpp src/game_module.cpp src/st_hooks.cpp src/st_stick.cpp src/st_pad.cpp src/st_text.cpp src/st_voice.cpp
                ${ST_HD_FONT_SRC} src/png.cpp src/gl_present.cpp src/menu.cpp src/log_file.cpp src/button_map.cpp src/st_actions.cpp src/bug_report.cpp)
 target_compile_definitions(SpiritTracks PRIVATE "ST_BUILD_LABEL=\"${ST_BUILD_LABEL}\"")
 target_include_directories(SpiritTracks PRIVATE src ${CMAKE_SOURCE_DIR}/third_party/stb)

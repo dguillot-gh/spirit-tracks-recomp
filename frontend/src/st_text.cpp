@@ -3,6 +3,7 @@
 
 #include "st_text.hpp"
 #include "st_hooks.hpp"
+#include "st_voice.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -294,18 +295,21 @@ void hd_text_draw_list(int layer, std::vector<HdGlyph>& out) {
 // (UnkSystem2_UnkSubSystem11_Derived1, overlay 0) make OBJ canvases: track each one (NPC dialogue, signs, prompts,
 // menu labels) and leave BG canvases alone.
 extern "C" void st_text_obj_init(NtrCpu* c) {
+    st::voice::on_clear(c->r[0]);
     std::lock_guard<std::mutex> lock(st::g_mutex);
     st::g_canvases[c->r[0]].glyphs.clear();
 }
 
 // Overlay 0 0x02062124 (before): the text object's teardown (releases its OBJ VRAM): r0 = the object.
 extern "C" void st_text_obj_deinit(NtrCpu* c) {
+    st::voice::on_clear(c->r[0] + st::kTextCanvas);
     std::lock_guard<std::mutex> lock(st::g_mutex);
     st::g_canvases.erase(c->r[0] + st::kTextCanvas);
 }
 
 // Main 0x02008590 (before): ClearContinuous(pCC, cl), the OBJ canvas's whole-canvas clear.
 extern "C" void st_text_clear(NtrCpu* c) {
+    st::voice::on_clear(c->r[0]);
     std::lock_guard<std::mutex> lock(st::g_mutex);
     if (auto it = st::g_canvases.find(c->r[0]); it != st::g_canvases.end()) {
         it->second.glyphs.clear();
@@ -315,6 +319,7 @@ extern "C" void st_text_clear(NtrCpu* c) {
 // Overlay 0 0x02061E98 (before): UnkSystem2_UnkSubSystem11_Base::vfunc_0C(this, cl): fills the whole canvas with one
 // colour by MI_CpuFill (not through the SDK's clears): how Spirit Tracks empties a box for its next page.
 extern "C" void st_text_obj_clear(NtrCpu* c) {
+    st::voice::on_clear(c->r[0] + st::kTextCanvas);
     std::lock_guard<std::mutex> lock(st::g_mutex);
     if (auto it = st::g_canvases.find(c->r[0] + st::kTextCanvas); it != st::g_canvases.end()) {
         it->second.glyphs.clear();
@@ -346,6 +351,7 @@ extern "C" void st_text_clear_area(NtrCpu* c) {
 // records the glyph and skips 1x bitmap rasterization (returning the exact DS charWidth so line wrap and timing
 // remain bit-identical to the original game).
 extern "C" int st_text_draw_char(NtrCpu* c) {
+    st::voice::on_char(c->r[0], ntr_rd16(c, c->r[13] + 4u));  // (voice acting: HD text on or off)
     if (!st::g_enabled.load(std::memory_order_relaxed)) return 0;
 
     const uint32_t pCC = c->r[0];

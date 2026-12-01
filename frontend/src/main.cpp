@@ -69,6 +69,7 @@
 #include "st_train.hpp"
 #include "st_hooks.hpp"
 #include "st_text.hpp"
+#include "st_voice.hpp"
 #include "png.hpp"
 #include "gl_present.hpp"
 #include "button_map.hpp"
@@ -792,9 +793,14 @@ public:
     }
 
     void on_audio(const int16_t* samples, size_t frames) override {
-        if (!audio_ || unpaced_ || st::pad::unpaced.load() || s_.fast_forward.load()) return;
+        if (!audio_ || unpaced_ || st::pad::unpaced.load() || s_.fast_forward.load()) return st::voice::skip(frames);
         // Keep at most ~100 ms queued: if the output falls behind (a hitch), drop rather than lag.
-        if (SDL_GetAudioStreamQueued(audio_) > 48000 * 4 / 10) return;
+        if (SDL_GetAudioStreamQueued(audio_) > 48000 * 4 / 10) return st::voice::skip(frames);
+        if (st::voice::enabled()) {  // (the cutscenes' voice acting, mixed in: st_voice.hpp)
+            mixed_.assign(samples, samples + frames * 2);
+            st::voice::mix(mixed_.data(), frames);
+            samples = mixed_.data();
+        }
         SDL_PutAudioStreamData(audio_, samples, int(frames * 2 * sizeof(int16_t)));
     }
 
@@ -846,6 +852,7 @@ public:
         const int slot = load_slot_;
         load_slot_ = 0;
         if (ok) {
+            st::voice::reset();
             st::hd_text_reset();
             if (!load_hd_text_.empty()) st::hd_text_restore(load_hd_text_);
         }
@@ -1324,6 +1331,7 @@ private:
     Shared& s_;
     SDL_Window* window_;  // (the window the game thread draws to)
     SDL_AudioStream* audio_;
+    std::vector<int16_t> mixed_;  // the game's sound with the voice acting mixed in (on_audio)
     std::vector<ScriptStep> script_;
     uint64_t exit_after_;
     uint64_t bench_start_ns_ = 0;
@@ -2045,6 +2053,7 @@ int main(int argc, char** argv) {
     if (std::error_code ec; fs::exists(data_dir / "pad-debug.txt", ec)) st::set_pad_debug(true);  // (testing)
     shared.shot_dir = data_dir / "screenshots";
     shared.state_dir = data_dir / "states";
+    st::voice::init(data_dir / "voice");  // (voice acting: none unless voice/index.txt is there)
     Host host(shared, window, audio, std::move(script), exit_after, unpaced);
     // (a benchmark, --exit-after-frames without a script, may start from the resume state: --continue)
     host.set_resume(continue_arg && script_path.empty(), !testing);
