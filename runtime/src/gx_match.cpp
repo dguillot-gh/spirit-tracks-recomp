@@ -352,21 +352,20 @@ std::array<double, 3> vec_mul(const std::array<double, 3>& v, const Mat3& m) {
     return r;
 }
 
-// The camera, blended as the motion it is. Element-wise blending shrinks the world while the camera turns (by 1.5%
-// halfway through a 20-degree turn), and an interpolated frame shrunk between two that are not makes the picture
-// pulse as the camera turns. Here the rotation goes along the shortest arc (blend_linear), and the translation is
-// chosen so that the world points the two cameras see at the same place stay there: the axis the camera turned
-// about. Turning in place, that is the eye; orbiting a target (the game's camera around Link), the target; sliding
-// without turning, every point moves linearly, as element-wise. Found by least squares (the closest point of the axis
-// to the two eyes), and any slide along it is blended linearly. False when the matrices do not decompose (the caller
-// then blends element-wise).
-// With `depth` (the view depth of what is at the middle of the picture: the train, Link), the camera turns about the
-// point it looks at instead: a camera following the train turns about the train, which moves meanwhile, so no world
-// point stands still in the view and least squares lands anywhere along the turn (the train wobbled in the middle of
-// the picture while the camera turned). The point at that depth straight ahead goes in a straight line from where the
-// first camera looks to where the second does, and stays straight ahead.
-bool blend_camera(const std::vector<Entry>& a, size_t ia, std::vector<Entry>& out, size_t ib, double t,
-                  double depth = std::nan("")) {
+// The camera, blended as the motion it is: its 3x3 part along the shortest arc (blend_linear; element-wise when that
+// does not decompose), and turning about the point it looks at, straight ahead at `depth` (the view depth of what is in
+// the middle of the picture: the train, Link; 0 turns it about its eye): that point goes in a straight line from where
+// the first camera looks to where the second does, and stays straight ahead. Blended element-wise, the world shrinks
+// while the camera turns (by 1.5% halfway through a 20-degree turn: the picture pulsed), and a camera following the
+// train turns about the train, which moves meanwhile.
+// The translation is worked out from that point in the world once the 3x3 part is rounded, never blended as the game
+// loads it: that is where the world's origin is in the view, hundreds of units away on the train, and the 3x3 part's
+// rounding (half a 1/4096 step) times that distance put the eye up to a tenth of a unit off in every blended frame (1
+// to 4 pixels of jitter while the camera turned). (Before, the point was found by a least-squares fit of the axis the
+// camera turned about first, which failed its determinant test below about 5 degrees a scene: nearly every turn on the
+// train was blended element-wise, with that rounding.)
+// False when a matrix does not invert, or its rotation jumped (the caller then blends element-wise).
+bool blend_camera(const std::vector<Entry>& a, size_t ia, std::vector<Entry>& out, size_t ib, double t, double depth = 0) {
     const uint8_t op = out[ib].op;
     int rows[3], trans;
     if (!linear_rows(op, rows)) return false;
@@ -385,43 +384,30 @@ bool blend_camera(const std::vector<Entry>& a, size_t ia, std::vector<Entry>& ou
     }
     Mat3 ia_inv, ib_inv;
     if (!invert(ra, ia_inv) || !invert(rb, ib_inv)) return false;
-    // The eyes: the world points drawn at the view's origin, p R + t = 0.
-    const std::array<double, 3> na{-ta[0], -ta[1], -ta[2]}, nb{-tb[0], -tb[1], -tb[2]};
-    const std::array<double, 3> ea = vec_mul(na, ia_inv), eb = vec_mul(nb, ib_inv);
-    // W (Ra - Rb) = tb - ta, least squares, held near the eyes' midpoint along the axis (where it is free): W (D D^T
-    // + eps I) = (tb - ta) D^T + eps W0.
-    Mat3 d{};
-    for (int i = 0; i < 3; i++)
-        for (int j = 0; j < 3; j++) d[i][j] = ra[i][j] - rb[i][j];
-    const Mat3 ddt = mul(d, transpose(d));
-    const double size = ddt[0][0] + ddt[1][1] + ddt[2][2];
-    if (size < 1e-10) return false;  // (no turn: element-wise is exact)
-    const double eps = size * 1e-6;
-    Mat3 n = ddt;
-    for (int i = 0; i < 3; i++) n[i][i] += eps;
-    std::array<double, 3> rhs = vec_mul({tb[0] - ta[0], tb[1] - ta[1], tb[2] - ta[2]}, transpose(d));
-    for (int i = 0; i < 3; i++) rhs[i] += eps * (ea[i] + eb[i]) / 2;
-    Mat3 n_inv;
-    if (!invert(n, n_inv)) return false;
-    std::array<double, 3> w = vec_mul(rhs, n_inv);
-    // Where the two cameras draw it, blended (they differ by the slide along the axis, and what least squares left).
-    const std::array<double, 3> wa = vec_mul(w, ra), wb = vec_mul(w, rb);
-    if (blend_linear(a, ia, out, ib, t) != Linear::Blended) return false;
-    Mat3 rm;
+    if (!std::isfinite(depth)) depth = 0;
+    // The points each camera looks at: p R + t = (0, 0, depth).
+    const std::array<double, 3> pa = vec_mul({-ta[0], -ta[1], depth - ta[2]}, ia_inv);
+    const std::array<double, 3> pb = vec_mul({-tb[0], -tb[1], depth - tb[2]}, ib_inv);
+    switch (blend_linear(a, ia, out, ib, t)) {
+    case Linear::Blended: break;
+    case Linear::Jumped: return false;
+    case Linear::Unsupported:  // (mirrored, or degenerate: the 3x3 part element-wise)
+        for (int r = 0; r < 3; r++)
+            for (int k = 0; k < 3; k++) {
+                const double v = ra[r][k] + (rb[r][k] - ra[r][k]) * t;
+                out[ib + rows[r] + k].param = uint32_t(int32_t(std::clamp(std::round(v * 4096.0), -2147483648.0, 2147483647.0)));
+            }
+        break;
+    }
+    Mat3 rm;  // (as it was rounded)
     for (int r = 0; r < 3; r++)
         for (int k = 0; k < 3; k++) rm[r][k] = int32_t(out[ib + rows[r] + k].param) / 4096.0;
-    std::array<double, 3> want{};  // where `w` is drawn by the blended camera
-    if (!std::isnan(depth)) {
-        // The points looked at (straight ahead, at `depth`): each camera draws its own at (0, 0, depth).
-        const std::array<double, 3> da = vec_mul({0, 0, 1}, ia_inv), db = vec_mul({0, 0, 1}, ib_inv);
-        for (int k = 0; k < 3; k++) w[k] = ea[k] + depth * da[k] + ((eb[k] + depth * db[k]) - (ea[k] + depth * da[k])) * t;
-        want = {0, 0, depth};
-    } else {
-        for (int r = 0; r < 3; r++) want[r] = (wa[r] + ta[r]) + ((wb[r] + tb[r]) - (wa[r] + ta[r])) * t;
-    }
-    const std::array<double, 3> wm = vec_mul(w, rm);
+    std::array<double, 3> p;
+    for (int k = 0; k < 3; k++) p[k] = pa[k] + (pb[k] - pa[k]) * t;
+    const std::array<double, 3> pm = vec_mul(p, rm);
+    const double want[3] = {0, 0, depth};
     for (int r = 0; r < 3; r++) {
-        const double v = want[r] - wm[r];
+        const double v = want[r] - pm[r];
         out[ib + trans + r].param = uint32_t(int32_t(std::clamp(std::round(v * 4096.0), -2147483648.0, 2147483647.0)));
     }
     return true;
@@ -474,6 +460,29 @@ bool inverse(const Affine& x, Affine& m) {
     return true;
 }
 
+// Whether the camera loaded at a[ia] / b[ib] jumped (a cut): its 3x3 part moved further than kJumpLinear in an
+// element, or its eye further than kJumpTranslation, as the new camera sees it (where `b` draws the world point `a`
+// draws at the view's origin; for a camera that does not turn, that is the change of its translation, as before). Not
+// the change of its translation as loaded: that is where the world's origin is in the view, and it moves by the eye's
+// distance from the origin times the turn. On the train, hundreds of units from the origin, a turn of a degree or two
+// in one scene moved it more than 16 units: every scene of a turn round the train counted as a cut, shown as it was
+// (30 fps steps among 60 fps ones), and with smooth cuts each one began a transition from the scene before, so the
+// view stood still while the camera turned, then caught up.
+bool camera_jumped(const std::vector<Entry>& a, size_t ia, const std::vector<Entry>& b, size_t ib) {
+    const uint8_t op = b[ib].op;
+    Affine ma, mb, ea;
+    if (a[ia].op != op || !read_affine(a, ia, ma) || !read_affine(b, ib, mb) || !inverse(ma, ea)) return jumped(a, ia, b, ib);
+    for (int k = 0; k < entry_count(op); k++) {  // the 3x3 part (and a 4x4's w column)
+        const bool translation = (op == 0x17 && k >= 9) || (op == 0x16 && k >= 12 && k < 15);
+        if (!translation && std::abs(int64_t(int32_t(b[ib + k].param)) - int32_t(a[ia + k].param)) > kJumpLinear) return true;
+    }
+    // (ea.t: the world point `a` draws at the view's origin, its eye)
+    const std::array<double, 3> eye_in_b = vec_mul(ea.t, mb.r);
+    for (size_t k = 0; k < 3; k++)
+        if (std::abs(eye_in_b[k] + mb.t[k]) > kJumpTranslation / 4096.0) return true;
+    return false;
+}
+
 enum class World { Blended, Jumped, Unsupported };
 
 // A matrix the game loads whole (not the camera, and not multiplied onto it): a billboard, or any object whose matrix
@@ -482,14 +491,22 @@ enum class World { Blended, Jumped, Unsupported };
 // the ground while the train turned. Here it is taken back into the world with each scene's camera (M C^-1), blended
 // there (the rotation along the shortest arc, the translation in a straight line in the world), and put in front of
 // the blended camera.
+// With `older` (where it was in the world in the scene before `a`), something faster than kJumpObject that keeps its
+// speed is moving, not jumping (steady_motion).
+bool steady_motion(double now, double change);
 World blend_in_world(const std::vector<Entry>& a, size_t ia, const std::vector<Entry>& b, size_t ib,
-                     std::vector<Entry>& out, const Affine& cam_a, const Affine& cam_b, const Affine& cam_out, double t) {
+                     std::vector<Entry>& out, const Affine& cam_a, const Affine& cam_b, const Affine& cam_out, double t,
+                     const std::array<double, 3>* older = nullptr) {
     Affine ma, mb, ca_inv, cb_inv;
     if (!read_affine(a, ia, ma) || !read_affine(b, ib, mb) || !inverse(cam_a, ca_inv) || !inverse(cam_b, cb_inv))
         return World::Unsupported;
     const Affine oa = then(ma, ca_inv), ob = then(mb, cb_inv);  // the object in the world
-    for (int k = 0; k < 3; k++)
-        if (std::abs(ob.t[k] - oa.t[k]) > kJumpObject / 4096.0) return World::Jumped;  // (it jumped)
+    double now = 0, change = 0;
+    for (size_t k = 0; k < 3; k++) {
+        now = std::max(now, std::abs(ob.t[k] - oa.t[k]));
+        if (older) change = std::max(change, std::abs((ob.t[k] - oa.t[k]) - (oa.t[k] - (*older)[k])));
+    }
+    if (now > kJumpObject / 4096.0 && !(older && steady_motion(now, change))) return World::Jumped;  // (it jumped)
     Mat3 qa, qb;
     if (!rotation_of(oa.r, qa) || !rotation_of(ob.r, qb)) return World::Unsupported;
     if ((det(qa) < 0) != (det(qb) < 0)) return World::Unsupported;
@@ -534,6 +551,7 @@ World blend_in_world(const std::vector<Entry>& a, size_t ia, const std::vector<E
 
 namespace {
 double middle_depth(const std::vector<Entry>& e);
+double pivot_depth(const std::vector<Entry>& e);
 }  // namespace
 
 std::vector<size_t> entry_map(const std::vector<Entry>& a, const std::vector<Entry>& b) {
@@ -562,6 +580,14 @@ constexpr int64_t kReuseMove = 0x1000;  // 1 unit
 
 }  // namespace
 
+namespace {
+// Whether something that moved `now` in a scene (further than kJumpObject), `change` off the step it took the scene
+// before, keeps its speed: a quarter of it (the train at full speed, five units a scene and more, round a curve).
+// Then it is moving, not jumping, and is blended: left as in the new scene, the train was drawn a scene ahead of the
+// camera that follows it, half a scene's travel to and fro at 30 Hz (pixels at the front of the picture).
+bool steady_motion(double now, double change) { return 4 * change <= now; }
+}  // namespace
+
 Blend blend(const std::vector<Entry>& a, const std::vector<Entry>& b, std::vector<Entry>& out, int num, int den,
             std::vector<char>* why, const std::vector<Entry>* older, const std::vector<size_t>* a_to_older) {
     if (why) why->assign(b.size(), 0);
@@ -572,7 +598,7 @@ Blend blend(const std::vector<Entry>& a, const std::vector<Entry>& b, std::vecto
     const size_t cam_a = camera_load(a), cam_b = camera_load(b);
     if (cam_a != SIZE_MAX && cam_b != SIZE_MAX && b[cam_b].op == a[cam_a].op &&
         cam_b + entry_count(b[cam_b].op) <= b.size() &&
-        cam_a + entry_count(a[cam_a].op) <= a.size() && jumped(a, cam_a, b, cam_b)) {
+        cam_a + entry_count(a[cam_a].op) <= a.size() && camera_jumped(a, cam_a, b, cam_b)) {
         return {0, 0, true};
     }
     if (projection_jumped(a, b)) return {0, 0, true};
@@ -613,10 +639,10 @@ Blend blend(const std::vector<Entry>& a, const std::vector<Entry>& b, std::vecto
     for (size_t p = 0; p < cam_len; p++) cam_changed |= a[cam_a + p].param != b[cam_b + p].param;
     char cam_how = 0;
     if (cam_changed) {
-        if (blend_camera(a, cam_a, out, cam_b, double(num) / den, middle_depth(b))) {
+        if (blend_camera(a, cam_a, out, cam_b, double(num) / den, pivot_depth(b))) {
             cam_how = 'C';
         } else {
-            // No turn, or no decomposition: element-wise (exact for a slide).
+            // (A matrix that does not invert, or a rotation that jumped: element-wise.)
             for (size_t p = 0; p < cam_len; p++) out[cam_b + p].param = lerp(a[cam_a + p].param, b[cam_b + p].param);
             cam_how = 'X';
         }
@@ -636,22 +662,53 @@ Blend blend(const std::vector<Entry>& a, const std::vector<Entry>& b, std::vecto
         done[jb] = true;
         mark(jb, cam_how == 'C' ? 'c' : 'x');
     };
-    // Whether the object matrix at a[ja] / b[jb] moved more than a unit with a speed that is not the one it had from
-    // `older` to `a` (by more than a unit a scene): a moving object keeps its speed, a slot given to another object
-    // does not (standing still, then a jump; or a forest's slots, each a different tree every scene).
-    const auto reused = [&](size_t ja, size_t jb) {
+    // How the object matrix at a[ja] / b[jb] moves: `now` the largest step of its translation from `a` to `b`,
+    // `change` how far that is from the step it took from `older` to `a`. False without the scene before.
+    const auto motion = [&](size_t ja, size_t jb, int64_t& now, int64_t& change) {
         int first, count;
         if (!older || !a_to_older || ja >= a_to_older->size() || !translation_params(b[jb].op, first, count)) return false;
         const size_t jo = (*a_to_older)[ja];
         if (jo == SIZE_MAX || jo + size_t(first + count) > older->size() || (*older)[jo].op != a[ja].op) return false;
-        int64_t now = 0, change = 0;
+        now = change = 0;
         for (int k = first; k < first + count; k++) {
             const int64_t v0 = int64_t(int32_t(a[ja + k].param)) - int32_t((*older)[jo + k].param);
             const int64_t v1 = int64_t(int32_t(b[jb + k].param)) - int32_t(a[ja + k].param);
             now = std::max<int64_t>(now, std::abs(v1));
             change = std::max<int64_t>(change, std::abs(v1 - v0));
         }
-        return now > kReuseMove && change > kReuseMove;
+        return true;
+    };
+    // Whether the object matrix at a[ja] / b[jb] is left as in `b`: its 3x3 part jumped (unless `outside_3x3`); it moved
+    // further than kJumpObject, unless it keeps its speed (steady_motion: a fast train); or it moved more than a unit
+    // with a speed more than a unit off the one it had from `older` to `a`: a moving object keeps its speed, a slot
+    // given to another object does not (standing still, then a jump; or a forest's slots, each a different tree every
+    // scene).
+    const auto snaps = [&](size_t ja, size_t jb, bool outside_3x3) {
+        if (!outside_3x3 && jumped(a, ja, out, jb, false, INT32_MAX)) return true;
+        int64_t now = 0, change = 0;
+        const bool known = motion(ja, jb, now, change);
+        if (jumped(a, ja, out, jb, /*outside_3x3=*/true, kJumpObject))
+            return !(known && now > kJumpObject && steady_motion(double(now), double(change)));
+        return known && now > kReuseMove && change > kReuseMove;
+    };
+    // The scene before `a`'s camera, for where a whole-loaded object was in the world then (blend_in_world).
+    Affine older_view;  // (its camera inverted)
+    bool have_older_view = false;
+    if (older && a_to_older) {
+        const size_t co = camera_load(*older);
+        Affine m;
+        have_older_view = co != SIZE_MAX && co + size_t(entry_count((*older)[co].op)) <= older->size() &&
+                          read_affine(*older, co, m) && inverse(m, older_view);
+    }
+    const auto older_place = [&](size_t ja, std::array<double, 3>& t) {
+        if (!have_older_view || ja >= a_to_older->size()) return false;
+        const size_t jo = (*a_to_older)[ja];
+        Affine m;
+        if (jo == SIZE_MAX || jo + size_t(entry_count(a[ja].op)) > older->size() || (*older)[jo].op != a[ja].op ||
+            !read_affine(*older, jo, m))
+            return false;
+        t = then(m, older_view).t;
+        return true;
     };
     const auto blend_range = [&](size_t ia, size_t ib, size_t n) {
         for (size_t k = 0; k < n;) {
@@ -666,8 +723,8 @@ Blend blend(const std::vector<Entry>& a, const std::vector<Entry>& b, std::vecto
                 mark(jb, '=');
                 continue;
             }
-            // Object matrices turn along the shortest arc; the camera too, about the axis it turned about
-            // (blend_camera). (Its element-wise jumps are what detects cuts, above.)
+            // Object matrices turn along the shortest arc; the camera too, about the point it looks at (blend_camera,
+            // above).
             int rows[3];
             Linear linear = Linear::Unsupported;
             const bool camera = jb == cam_b || is_camera(ja, jb);
@@ -683,7 +740,9 @@ Blend blend(const std::vector<Entry>& a, const std::vector<Entry>& b, std::vecto
             if ((op == 0x16 || op == 0x17) && (mode[jb] == 1 || mode[jb] == 2) && have_cameras && jb > cam_b) {
                 Affine cam_out;
                 read_affine(out, cam_b, cam_out);
-                const World w = blend_in_world(a, ja, b, jb, out, cam_a_m, cam_b_m, cam_out, double(num) / den);
+                std::array<double, 3> was;
+                const World w = blend_in_world(a, ja, b, jb, out, cam_a_m, cam_b_m, cam_out, double(num) / den,
+                                               older_place(ja, was) ? &was : nullptr);
                 if (w == World::Blended) {
                     for (size_t p = 0; p < len; p++) blended += out[jb + p].param != b[jb + p].param;
                     mark(jb, 'W');
@@ -696,7 +755,7 @@ Blend blend(const std::vector<Entry>& a, const std::vector<Entry>& b, std::vecto
                 }
             }
             if ((mode[jb] == 1 || mode[jb] == 2) && jb != cam_b && !is_camera(ja, jb) && linear_rows(op, rows)) {
-                if (jumped(a, ja, out, jb, /*outside_3x3=*/true, kJumpObject) || reused(ja, jb)) {
+                if (snaps(ja, jb, /*outside_3x3=*/true)) {
                     ++snapped;
                     mark(jb, 'S');
                     continue;
@@ -709,12 +768,7 @@ Blend blend(const std::vector<Entry>& a, const std::vector<Entry>& b, std::vecto
                 }
             }
             const bool object = (mode[jb] == 1 || mode[jb] == 2) && !camera;
-            if (linear == Linear::Unsupported && jumped(a, ja, out, jb, false, object ? kJumpObject : kJumpTranslation)) {
-                ++snapped;
-                mark(jb, 'S');
-                continue;
-            }
-            if (object && reused(ja, jb)) {
+            if (linear == Linear::Unsupported && (object ? snaps(ja, jb, false) : jumped(a, ja, out, jb, false, kJumpTranslation))) {
                 ++snapped;
                 mark(jb, 'S');
                 continue;
@@ -1024,12 +1078,38 @@ double middle_depth(const std::vector<Entry>& e) {
     return z[z.size() / 2];
 }
 
+// The depth the camera turns about (blend_camera): what is in the middle of the picture; with nothing there (the train
+// low in the picture, open country in the middle), the median of what is on screen; with nothing on screen, the eye.
+double pivot_depth(const std::vector<Entry>& e) {
+    std::vector<double> mid, all;
+    for (const Draw& d : draws(e)) {
+        if (d.w <= 0 || d.x < 0 || d.x >= 256 || d.y < 0 || d.y >= 192) continue;
+        all.push_back(d.view[2]);
+        if (std::abs(d.x - 128) < 43 && std::abs(d.y - 96) < 32) mid.push_back(d.view[2]);
+    }
+    std::vector<double>& z = mid.empty() ? all : mid;
+    if (z.empty()) return 0;
+    std::nth_element(z.begin(), z.begin() + long(z.size() / 2), z.end());
+    return z[z.size() / 2];
+}
+
 }  // namespace
 
 double middle_depth_of(const std::vector<Entry>& e) { return middle_depth(e); }
 
 void apply_view(std::vector<Entry>& e, const double rot[3][3], const double move[3]) {
     const auto fx = [](double v) { return uint32_t(int32_t(std::clamp(std::round(v * 4096.0), -2147483648.0, 2147483647.0))); };
+    // The camera as the game loads it, to know its copies.
+    const size_t cam = camera_load(e);
+    std::vector<uint32_t> camera;
+    if (cam != SIZE_MAX && cam + size_t(entry_count(e[cam].op)) <= e.size())
+        for (size_t k = 0; k < size_t(entry_count(e[cam].op)); k++) camera.push_back(e[cam + k].param);
+    const auto is_camera = [&](size_t i) {
+        if (camera.empty() || e[i].op != e[cam].op || i + camera.size() > e.size()) return false;
+        for (size_t k = 0; k < camera.size(); k++)
+            if (e[i + k].param != camera[k]) return false;
+        return true;
+    };
     uint32_t mode = 0;
     for (size_t i = 0; i < e.size(); i += entry_count(e[i].op)) {
         const uint8_t op = e[i].op;
@@ -1040,14 +1120,25 @@ void apply_view(std::vector<Entry>& e, const double rot[3][3], const double move
         for (int r = 0; r < 4; r++)
             for (int c = 0; c < cols; c++) m[r][c] = int32_t(e[i + size_t(r * cols + c)].param) / 4096.0;
         if (cols == 3) m[3][3] = 1;
-        for (int r = 0; r < 4; r++) {
-            double out[3];
+        double out[4][3];
+        for (int r = 0; r < 4; r++)
             for (int c = 0; c < 3; c++) {
-                out[c] = m[r][3] * move[c];
-                for (int k = 0; k < 3; k++) out[c] += m[r][k] * rot[k][c];
+                out[r][c] = m[r][3] * move[c];
+                for (int k = 0; k < 3; k++) out[r][c] += m[r][k] * rot[k][c];
             }
-            for (int c = 0; c < 3; c++) e[i + size_t(r * cols + c)].param = fx(out[c]);
-        }
+        // The camera's 3x3 part is rounded, and its translation made up for that at its eye: the rounding (half a
+        // 1/4096 step) times the eye's distance from the world's origin, hundreds of units on the train, put the view a
+        // tenth of a unit off, another way every frame. (Not the other whole loads: what they draw is near their own
+        // origin, in a model's units.)
+        Affine am;
+        am.r = {{{m[0][0], m[0][1], m[0][2]}, {m[1][0], m[1][1], m[1][2]}, {m[2][0], m[2][1], m[2][2]}}};
+        am.t = {m[3][0], m[3][1], m[3][2]};
+        Affine origin;
+        if (is_camera(i) && m[0][3] == 0 && m[1][3] == 0 && m[2][3] == 0 && m[3][3] == 1 && inverse(am, origin))
+            for (int r = 0; r < 3; r++)
+                for (int c = 0; c < 3; c++) out[3][c] -= origin.t[size_t(r)] * (int32_t(fx(out[r][c])) / 4096.0 - out[r][c]);
+        for (int r = 0; r < 4; r++)
+            for (int c = 0; c < 3; c++) e[i + size_t(r * cols + c)].param = fx(out[r][c]);
     }
 }
 
@@ -1169,7 +1260,7 @@ bool camera_cut(const std::vector<Entry>& a, const std::vector<Entry>& b) {
     const size_t cam_a = camera_load(a), cam_b = camera_load(b);
     return cam_a != SIZE_MAX && cam_b != SIZE_MAX && b[cam_b].op == a[cam_a].op &&
            cam_b + entry_count(b[cam_b].op) <= b.size() && cam_a + entry_count(a[cam_a].op) <= a.size() &&
-           jumped(a, cam_a, b, cam_b);
+           camera_jumped(a, cam_a, b, cam_b);
 }
 
 double same_place(const std::vector<Entry>& a, const std::vector<Entry>& b) {
