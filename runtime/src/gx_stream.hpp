@@ -111,6 +111,14 @@ private:
     // Where each entry of prev_ is in older_, and of older_ in oldest_ (entry_map): to tell a slot another object took
     // (blend's `older`).
     std::vector<size_t> prev_to_older_, older_to_oldest_;
+    // The pairing (match) of the scenes swapped in at VBlanks match_a_ and match_b_ (0: none): in 60 fps mode the one
+    // interpolate_scene blended (prev_to_older_ is its entry map), in Free mode older_'s and prev_'s, which
+    // render_between blends two or three times. Worked out once for both.
+    Match match_;
+    uint64_t match_a_ = 0, match_b_ = 0;
+    bool matched(const Scene& a, const Scene& b) const {
+        return match_a_ == a.vblank && match_b_ == b.vblank && match_.to_a.size() == b.entries.size();
+    }
     std::vector<Scene> done_;
     bool have_prev_ = false, prev_flushed_ = false, have_older_ = false;
     bool capture_seen_ = false;  // a display capture ran since the last scene arrived

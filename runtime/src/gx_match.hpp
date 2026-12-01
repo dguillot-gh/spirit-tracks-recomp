@@ -89,6 +89,19 @@ struct Blend {
     size_t snapped = 0;  // matrix commands that jumped, left as they are in `b`
     bool cut = false;
 };
+// What `blend` works from: which commands of `a` and `b` are the same, worked out once for two scenes and given to
+// every blend between them (in Free mode two or three a scene, and each worked it all out again: on the train, on an
+// Intel Mac, 2.6 of a blend's 3.4 ms, and as much again for entry_map, the same pairing, at each new scene).
+struct Match {
+    std::vector<Chunk> ca, cb;                      // chunks(a), chunks(b)
+    std::vector<std::pair<size_t, size_t>> pairs;   // chunk_pairs(a, b, ca, cb)
+    // Matrix commands outside `pairs` that place a paired object (found through the matrix chains of its draws), as
+    // (index in a, index in b).
+    std::vector<std::pair<size_t, size_t>> chains;
+    std::vector<size_t> to_a;  // entry_map(a, b)
+    double pivot = 0;          // the view depth b's camera turns about
+};
+Match match(const std::vector<Entry>& a, const std::vector<Entry>& b);
 // With `why` (debugging), it is sized as `b` and each matrix command's first entry gets how it was blended:
 // 'C' the camera, 'c' a copy of it, 'W' in the world (blend_in_world), 'w' the same but jumped, 'L' as a rotation,
 // 'E' element-wise, 'S' snapped, '=' unchanged, 'X' a camera that did not decompose; 0 where the streams do not match.
@@ -99,9 +112,10 @@ struct Blend {
 // sliding between the two. Something really moving keeps its speed and is blended, also faster than the 4 units a
 // scene past which an object otherwise counts as jumping (the train at full speed), as long as it keeps its speed to
 // within a quarter.
+// With `m` (match(a, b)), the pairing is not worked out again.
 Blend blend(const std::vector<Entry>& a, const std::vector<Entry>& b, std::vector<Entry>& out, int num, int den,
             std::vector<char>* why = nullptr, const std::vector<Entry>* older = nullptr,
-            const std::vector<size_t>* a_to_older = nullptr);
+            const std::vector<size_t>* a_to_older = nullptr, const Match* m = nullptr);
 
 // A view of our own (testing the camera): every whole matrix loaded in a position mode (the camera, its copies,
 // whatever the game made with the camera in it) is followed by the view-space affine transform `rot` (3x3, rows) and

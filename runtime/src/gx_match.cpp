@@ -552,15 +552,117 @@ World blend_in_world(const std::vector<Entry>& a, size_t ia, const std::vector<E
 namespace {
 double middle_depth(const std::vector<Entry>& e);
 double pivot_depth(const std::vector<Entry>& e);
+// The matrix commands that made a position matrix, in order (at most 12, as draws() keeps them).
+struct Chain {
+    std::array<uint32_t, 12> at{};
+    size_t n = 0;
+};
+// Each draw of a stream (its BEGIN_VTXS) with its Chain: draws() without the matrices (it runs for every blend whose
+// chunks do not all pair, and in Free mode that is every frame shown).
+std::vector<std::pair<size_t, Chain>> draw_chains(const std::vector<Entry>& e) {
+    std::vector<std::pair<size_t, Chain>> out;
+    std::array<Chain, 32> stack{};
+    Chain chain;
+    int sp = 0, mode = 0;
+    bool want = false;
+    size_t begin = 0;
+    for (size_t i = 0; i < e.size();) {
+        const uint8_t op = e[i].op;
+        const size_t n = size_t(entry_count(op));
+        if (i + n > e.size()) break;
+        const bool position = mode == 1 || mode == 2;
+        switch (op) {
+        case 0x10: mode = int(e[i].param & 3); break;
+        case 0x11:
+            if (position) stack[size_t(sp & 31)] = chain, sp = std::min(sp + 1, 31);
+            break;
+        case 0x12:
+            if (position) {
+                int k = int(e[i].param & 63);
+                if (k >= 32) k -= 64;
+                sp = std::clamp(sp - k, 0, 31);
+                chain = stack[size_t(sp)];
+            }
+            break;
+        case 0x13: if (position) stack[e[i].param & 31] = chain; break;
+        case 0x14: if (position) chain = stack[e[i].param & 31]; break;
+        case 0x15: case 0x16: case 0x17:
+            if (position) chain.at[0] = uint32_t(i), chain.n = 1;
+            break;
+        case 0x18: case 0x19: case 0x1A: case 0x1B: case 0x1C:
+            if (position && chain.n < chain.at.size()) chain.at[chain.n++] = uint32_t(i);
+            break;
+        case 0x40: want = true, begin = i; break;
+        default:
+            if (want && op >= 0x23 && op <= 0x28) want = false, out.push_back({begin, chain});
+            break;
+        }
+        i += n;
+    }
+    return out;
+}
+
+// The matrix commands that place a paired object, where they are outside the paired chunks: as pairs (index in `a`,
+// index in `b`), each command once, and added to `to_a` (b's entries to a's, the paired chunks already in it).
+// An object's matrices are not always in its own chunk: the train is placed (a translation, turns and scales onto a
+// copy of the camera) in the run of commands before its body, and when something new is drawn just before it (a
+// sparkle or a puff of smoke, between a push and a pop), that run splits differently from the scene before and pairs
+// with nothing. The body was blended and its placement left as in the new scene: drawn from the blended camera, the
+// train was three to four pixels off on that frame, and back on the next (a jolt every few seconds at full speed).
+// Here each draw of a paired chunk follows its chain: where the draw it is paired with was made by the same commands
+// in the same order, the commands of the two chains are paired, one by one (not where two draws disagree about one).
+std::vector<std::pair<size_t, size_t>> map_chains(const std::vector<Entry>& a, const std::vector<Entry>& b,
+                                                  std::vector<size_t>& to_a) {
+    const auto chains_a = draw_chains(a), chains_b = draw_chains(b);
+    std::vector<const Chain*> chain_at(a.size(), nullptr);
+    for (const auto& [i, c] : chains_a) chain_at[i] = &c;
+    constexpr size_t kConflict = SIZE_MAX - 1;
+    std::vector<size_t> found(b.size(), SIZE_MAX);
+    for (const auto& [jb, cb] : chains_b) {
+        const size_t ja = to_a[jb];
+        if (ja >= a.size() || !chain_at[ja] || chain_at[ja]->n != cb.n) continue;
+        const Chain& ca = *chain_at[ja];
+        bool same = true;
+        for (size_t p = 0; p < cb.n && same; p++) same = a[ca.at[p]].op == b[cb.at[p]].op;
+        if (!same) continue;
+        for (size_t p = 0; p < cb.n; p++) {
+            const size_t ib = cb.at[p], ia = ca.at[p];
+            if (to_a[ib] == SIZE_MAX) found[ib] = found[ib] == SIZE_MAX || found[ib] == ia ? ia : kConflict;
+        }
+    }
+    std::vector<std::pair<size_t, size_t>> out;
+    for (size_t jb = 0; jb < b.size(); jb++) {
+        if (found[jb] >= kConflict) continue;
+        const size_t ja = found[jb], n = size_t(entry_count(b[jb].op));
+        if (jb + n > b.size() || ja + n > a.size()) continue;
+        for (size_t k = 0; k < n; k++) to_a[jb + k] = ja + k;
+        out.push_back({ja, jb});
+    }
+    return out;
+}
 }  // namespace
 
-std::vector<size_t> entry_map(const std::vector<Entry>& a, const std::vector<Entry>& b) {
-    std::vector<size_t> to_a(b.size(), SIZE_MAX);
-    const std::vector<Chunk> ca = chunks(a), cb = chunks(b);
-    for (const auto& [i, j] : chunk_pairs(a, b, ca, cb))
-        for (size_t k = 0; k < cb[j].entries; k++) to_a[cb[j].first + k] = ca[i].first + k;
-    return to_a;
+namespace {
+// The pairing of match(), without the camera's pivot (entry_map needs only the commands).
+Match pair_commands(const std::vector<Entry>& a, const std::vector<Entry>& b) {
+    Match m;
+    m.ca = chunks(a), m.cb = chunks(b);
+    m.pairs = chunk_pairs(a, b, m.ca, m.cb);
+    m.to_a.assign(b.size(), SIZE_MAX);
+    for (const auto& [i, j] : m.pairs)
+        for (size_t k = 0; k < m.cb[j].entries; k++) m.to_a[m.cb[j].first + k] = m.ca[i].first + k;
+    if (m.pairs.size() < m.cb.size()) m.chains = map_chains(a, b, m.to_a);  // (when every chunk is paired, so is every chain)
+    return m;
 }
+}  // namespace
+
+Match match(const std::vector<Entry>& a, const std::vector<Entry>& b) {
+    Match m = pair_commands(a, b);
+    m.pivot = pivot_depth(b);
+    return m;
+}
+
+std::vector<size_t> entry_map(const std::vector<Entry>& a, const std::vector<Entry>& b) { return pair_commands(a, b).to_a; }
 
 namespace {
 
@@ -589,7 +691,8 @@ bool steady_motion(double now, double change) { return 4 * change <= now; }
 }  // namespace
 
 Blend blend(const std::vector<Entry>& a, const std::vector<Entry>& b, std::vector<Entry>& out, int num, int den,
-            std::vector<char>* why, const std::vector<Entry>* older, const std::vector<size_t>* a_to_older) {
+            std::vector<char>* why, const std::vector<Entry>* older, const std::vector<size_t>* a_to_older,
+            const Match* given) {
     if (why) why->assign(b.size(), 0);
     const auto mark = [&](size_t i, char c) {
         if (why && i < why->size()) (*why)[i] = c;
@@ -602,6 +705,9 @@ Blend blend(const std::vector<Entry>& a, const std::vector<Entry>& b, std::vecto
         return {0, 0, true};
     }
     if (projection_jumped(a, b)) return {0, 0, true};
+    Match worked_out;
+    if (!given) worked_out = pair_commands(a, b);  // (the pivot only if the camera moved, below)
+    const Match& m = given ? *given : worked_out;
     const auto lerp = [&](uint32_t x, uint32_t y) {
         const int64_t from = int32_t(y), to = int32_t(x);  // from the new scene back towards the old one
         return uint32_t(int32_t(from + (to - from) * (den - num) / den));
@@ -639,7 +745,7 @@ Blend blend(const std::vector<Entry>& a, const std::vector<Entry>& b, std::vecto
     for (size_t p = 0; p < cam_len; p++) cam_changed |= a[cam_a + p].param != b[cam_b + p].param;
     char cam_how = 0;
     if (cam_changed) {
-        if (blend_camera(a, cam_a, out, cam_b, double(num) / den, pivot_depth(b))) {
+        if (blend_camera(a, cam_a, out, cam_b, double(num) / den, given ? given->pivot : pivot_depth(b))) {
             cam_how = 'C';
         } else {
             // (A matrix that does not invert, or a rotation that jumped: element-wise.)
@@ -783,8 +889,11 @@ Blend blend(const std::vector<Entry>& a, const std::vector<Entry>& b, std::vecto
             }
         }
     };
-    const std::vector<Chunk> ca = chunks(a), cb = chunks(b);
-    for (const auto& [i, j] : chunk_pairs(a, b, ca, cb)) blend_range(ca[i].first, cb[j].first, cb[j].entries);
+    for (const auto& [i, j] : m.pairs) blend_range(m.ca[i].first, m.cb[j].first, m.cb[j].entries);
+    // The matrices that place a paired object outside the paired chunks (map_chains: the train, when something new
+    // is drawn just before it).
+    for (const auto& [ja, jb] : m.chains)
+        if (is_matrix_param_op(b[jb].op)) blend_range(ja, jb, size_t(entry_count(b[jb].op)));
     // The copies of the camera where the streams did not line up.
     if (cam_how)
         for (size_t i = 0; i < b.size(); i += entry_count(b[i].op))

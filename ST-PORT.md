@@ -237,6 +237,51 @@ What the test leaves out:
 - Not checked in the game yet. In log.txt, the false cuts were the `gx: camera cut at VBlank ... smoothed` lines
   written while turning on the train: there should be none now.
 
+Checked in the game (European ROM, an Intel Mac): no more false cuts, but the train still jolted, every few
+seconds at full speed. Traced (`ST_GX_TRACE`, 60 fps) from a save on the train, the lever pushed to full speed by
+`--input-script` and the train round a curve: in some scenes the whole train (53 draws) was drawn 3 to 4 pixels off
+the line between the two scenes, while it stood still on screen in both (the camera follows it), and the world with
+it, 8 pixels of change in step (`tools/gx_trace_report.py`'s roughest scenes). Those were the scenes with something
+new (a sparkle, a puff of smoke) drawn just before the train, between a push and a pop. The game places the train (a
+translation, turns and scales onto a copy of the camera) in the run of commands before its body, and the pop split
+that run into a chunk of its own, with no vertices, that paired with nothing in the scene before: the body was
+blended, its placement left as in the new scene, so on that frame the train was drawn where the new scene puts it,
+seen from the blended camera. `map_chains` (used by `blend` and `entry_map`): each draw of a paired chunk follows
+the matrix chain that made its position matrix, and where the draw it is paired with was made by the same commands,
+the commands outside the paired chunks are paired one by one and blended. Over the same 22 s on the train: steps
+changing by more than 2 pixels in the world 671 -> 88, by more than 1 pixel 878 -> 295, and the roughest scenes 8.0
+-> 2.0 pixels, apart from the train setting off (`test_placement_in_a_split_chunk`). `--gx-dump` now writes the
+scene before it too (`gx_scene_prev.txt`), the pair `blend` works on.
+
+Left: the particles the game draws in the view itself (an identity, then a 4x3 the game made with the camera in
+it: the sparkles round the train, the puffs of smoke), blended in the view. A puff's slot given to a new puff at the
+chimney (60 to 95 pixels away) is drawn halfway for a frame.
+
+### The frames reach the screen evenly (2026-12-01)
+
+On the same Intel Mac the picture still juddered, in every mode, interpolation off too. `ST_PACE_TRACE` now logs
+when each frame's swap returns in every mode ("D" lines), and `tools/display_report.py` replays the log against a
+60 Hz compositor (each refresh shows the last frame finished by then, at every phase of the refreshes): the share of
+refreshes whose step in the game's time is more than 4 ms off. At 2x on the train: off 40%, 60 fps 54%, Free 46%.
+- 60 fps and off: a frame was swapped as soon as it was made, 4 to 16 ms into its emulated frame (a scene with its
+  interpolation, then one without), and the refreshes caught them unevenly: 7 and 26 ms apart in turn. `show_due`:
+  pace() shows it after the wait, at the start of the next emulated frame, on the DS's even step. Off 40 -> 8%,
+  60 fps 54 -> 8% (16.7 ms apart in the median, the middle half within 16.1 to 17.2).
+- Free: pace() slept for the frame's whole remaining time measured before present_until, which had already waited
+  for its frames and drawn them: the game fell behind its clock every frame and caught up back to back. And a frame
+  due while the next one was being emulated waited for it. Now each emulated frame is on screen during the next one
+  (a frame later) and pace() draws all of those frames before the next is emulated.
+- `Match` (match()): the pairing of two scenes, worked out once and given to `blend`. In 60 fps mode, entry_map, the
+  pairing `blend` had just worked out, was worked out again at each new scene (2.5 ms); in Free mode every frame
+  shown worked it all out again (2.6 of a blend's 3.4 ms). A frame shown in Free mode: 9.7 -> 6.7 ms in the median;
+  60 fps, a frame with a new scene: 16.1 -> 15.5 ms.
+- Free mode, during the intro (3D on both screens, a scene for each in turn): render_between showed the newest scene
+  during the frame it came in, on the screen engine A was on for the scene before, the other screen's: both screens
+  showed the same view. A scene is shown early only for the same screen as the one before.
+
+Free mode is still uneven on that Mac (41%): it draws the 3D again for every refresh, 6.7 ms on top of 10 ms of
+emulating, past the 16.7 ms of a frame. 60 fps mode draws it once a scene and fits.
+
 ## A view of our own (testing the camera, 2026-11-30)
 
 `Runtime::set_view_offset(yaw, pitch, x, y, dolly)`: every frame shown is the scene replayed (`gx::Streams`) with

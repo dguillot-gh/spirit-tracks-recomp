@@ -197,6 +197,51 @@ void test_texture_change_still_blends() {
     CHECK(param(out, 0x1C, 2) == 0x2000);  // object 2, halfway
 }
 
+void test_placement_in_a_split_chunk() {
+    // The train as Spirit Tracks draws it: its placement (a translate onto the camera) in the run of commands before
+    // its body. In `b` a sparkle is drawn just before it, between a push and a pop: the pop starts a chunk of its own,
+    // with the placement in it and no vertices, which pairs with nothing in `a`. The body is paired; its placement,
+    // found through the body's matrix chain, is blended with it (left as in `b`, the train was drawn off the blended
+    // camera's view, and jolted back on the next frame).
+    const auto train = [](int32_t x, bool sparkle) {
+        std::vector<Entry> s;
+        const auto add = [&](uint8_t op, uint32_t p) { s.push_back({op, p}); };
+        const auto draw = [&](uint32_t attr) {
+            add(0x29, attr), add(0x40, 0), add(0x23, 0x00100010), add(0x23, 0x10), add(0x41, 0);
+        };
+        add(0x10, 2);
+        const uint32_t camera[12] = {0x1000, 0, 0, 0, 0x1000, 0, 0, 0, 0x1000, 0, 0, 0};
+        for (uint32_t p : camera) add(0x17, p);
+        add(0x13, 0);
+        add(0x14, 0);  // restore the camera
+        draw(1);       // something before the train
+        if (sparkle) {
+            add(0x11, 0);
+            add(0x1C, 0x800), add(0x1C, 0), add(0x1C, 0);
+            draw(7);
+            add(0x12, 1);
+        }
+        add(0x29, 2);
+        add(0x1C, uint32_t(x)), add(0x1C, 0), add(0x1C, 0);  // the train's placement
+        add(0x29, 3);
+        add(0x10, 3), add(0x10, 2);  // (a matrix mode after other work: the body's chunk starts here)
+        draw(4);                     // the train's body
+        add(0x50, 0);
+        return s;
+    };
+    const auto a = train(0x1000, false), b = train(0x3000, true);
+    auto out = b;
+    ntr::gx::blend(a, b, out, 1, 2);
+    CHECK(param(out, 0x1C, 0) == 0x800);   // the sparkle as it is
+    CHECK(param(out, 0x1C, 1) == 0x2000);  // the train halfway
+    // Its placement is mapped to a's (entry_map: where the object was the scene before, for its speed).
+    size_t placement = 0;
+    for (size_t i = 0, n = 0; i < b.size(); i += ntr::gx::entry_count(b[i].op))
+        if (b[i].op == 0x1C && n++ == 1) placement = i;
+    const auto to_a = ntr::gx::entry_map(a, b);
+    CHECK(to_a[placement] < a.size() && a[to_a[placement]].op == 0x1C && a[to_a[placement]].param == 0x1000);
+}
+
 void test_chunk_alignment_sprites() {
     // Sprites as the game draws them: each wrapped in matrix mode switches, so nothing but a mode switch separates one
     // from the next. A sprite appears before the second one, whose polygon ID and alpha change as it fades: the
@@ -627,6 +672,7 @@ int main() {
     test_chunk_alignment();
     test_chunk_alignment_sprites();
     test_texture_change_still_blends();
+    test_placement_in_a_split_chunk();
     test_rotation_slerp();
     test_rotation_with_scale();
     test_rotation_snap();
