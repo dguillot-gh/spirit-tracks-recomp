@@ -22,11 +22,14 @@ namespace {
 // higher; overlay 0 differs between the two revisions). Mapped by name, not tested on a European ROM yet.
 using st::Addresses;
 constexpr Addresses kUsa = {0x027E0198, 0x01FFBDC8, 0x0204AEFC, 0x0204C38C, 0x0204AEDC, 0x02078678, 0x020764A0,
-                         0x020BE554, 0x02088964, 0x020BCF60, 0x0218321C, 0x02070128, 0x01FFD43C, 0x02014230};
+                         0x020BE554, 0x02088964, 0x020BCF60, 0x0218321C, 0x02070128, 0x01FFD43C, 0x02014230,
+                         0x02043E30, 0x02102904};
 constexpr Addresses kEur = {0x027E0198, 0x01FFBDC8, 0x0204AF1C, 0x0204C3AC, 0x0204AEFC, 0x02078698, 0x020764C0,
-                         0x020BE574, 0x02088984, 0x020BCF80, 0x0218323C, 0x02070148, 0x01FFD43C, 0x02014230};
+                         0x020BE574, 0x02088984, 0x020BCF80, 0x0218323C, 0x02070148, 0x01FFD43C, 0x02014230,
+                         0x02043E50, 0x02102924};
 constexpr Addresses kEur1 = {0x027E0198, 0x01FFBDC8, 0x0204AF1C, 0x0204C3AC, 0x0204AEFC, 0x020786CC, 0x020764F4,
-                          0x020BE5B4, 0x020889D0, 0x020BCFC0, 0x0218343C, 0x0207017C, 0x01FFD43C, 0x02014230};
+                          0x020BE5B4, 0x020889D0, 0x020BCFC0, 0x0218343C, 0x0207017C, 0x01FFD43C, 0x02014230,
+                          0x02043E50, 0x02102A44};
 const Addresses* A = &kUsa;
 }  // namespace
 
@@ -90,16 +93,14 @@ extern "C" void st_camera_planes(NtrCpu* c) {
 }
 
 // The native D-pad controls (st_pad.cpp).
+extern "C" void st_pad_field(NtrCpu* c);
 extern "C" int st_pad_move(NtrCpu* c);
 extern "C" int st_pad_action(NtrCpu* c);
 extern "C" int st_pad_a_hold(NtrCpu* c);
-extern "C" void st_pad_a_tap(NtrCpu* c);
-extern "C" void st_pad_roll(NtrCpu* c);
+extern "C" int st_pad_a_tap(NtrCpu* c);
+extern "C" int st_pad_roll(NtrCpu* c);
 extern "C" int st_pad_by(NtrCpu* c);
-extern "C" void st_pad_keys_right(NtrCpu* c);
-extern "C" void st_pad_keys_down(NtrCpu* c);
-extern "C" void st_pad_keys_select(NtrCpu* c);
-extern "C" void st_pad_keys_left(NtrCpu* c);
+extern "C" int st_train_speed(NtrCpu* c);
 
 // ITCM 0x01FFBD70: OS_IrqHandler.
 extern "C" void st_os_irq_handler(NtrCpu* c) { ntr::nitro::irq_handler(c, A->os_irq_table, A->os_irq_handler_thread_switch); }
@@ -139,16 +140,14 @@ void* find_hook(const char* name) {
         {"st_dsprot_detect", reinterpret_cast<void*>(&st_dsprot_detect)},
         {"st_dsprot_detect_not", reinterpret_cast<void*>(&st_dsprot_detect_not)},
         {"st_stick_move", reinterpret_cast<void*>(&st_stick_move)},
+        {"st_pad_field", reinterpret_cast<void*>(&st_pad_field)},
         {"st_pad_move", reinterpret_cast<void*>(&st_pad_move)},
         {"st_pad_action", reinterpret_cast<void*>(&st_pad_action)},
         {"st_pad_a_hold", reinterpret_cast<void*>(&st_pad_a_hold)},
         {"st_pad_a_tap", reinterpret_cast<void*>(&st_pad_a_tap)},
         {"st_pad_roll", reinterpret_cast<void*>(&st_pad_roll)},
         {"st_pad_by", reinterpret_cast<void*>(&st_pad_by)},
-        {"st_pad_keys_right", reinterpret_cast<void*>(&st_pad_keys_right)},
-        {"st_pad_keys_down", reinterpret_cast<void*>(&st_pad_keys_down)},
-        {"st_pad_keys_select", reinterpret_cast<void*>(&st_pad_keys_select)},
-        {"st_pad_keys_left", reinterpret_cast<void*>(&st_pad_keys_left)},
+        {"st_train_speed", reinterpret_cast<void*>(&st_train_speed)},
         {"ntr_nitro_save_context", reinterpret_cast<void*>(&ntr_nitro_save_context)},
         {"ntr_nitro_load_context", reinterpret_cast<void*>(&ntr_nitro_load_context)},
         {"ntr_nitro_init_context", reinterpret_cast<void*>(&ntr_nitro_init_context)},
@@ -183,7 +182,6 @@ constexpr uint32_t kNotch = 0x1FC;      // the gear lever: 3 full speed, 2 slow,
 std::array<uint32_t, 8> g_trains{};     // the train controls objects (live, and dead copies), while on the train
 int g_train_count = 0;
 int g_train_scan = 0;
-uint32_t g_train_vblank = 0;
 
 // The game's own test, UnkStruct_027e09a4::IsTrain (ITCM 0x01FFD3D8), done with reads: the current course's entry
 // (UnkStruct_027e09a0::GetCourseEntry: *(*(*0x027E09A0) + course * 4), course = **0x027E09A4), and its type (+ 0x10)
@@ -216,6 +214,7 @@ void st_train_tick(NtrCpu* c) {
         g_train_count = 0;
         g_train_scan = 60;  // (the first frame on the train looks at once)
         st::train::active = false;
+        st::train::gear = 0;
         return;
     }
     // Every object that looks like the controls: dead copies from an earlier trip (or the title's demo) can still be
@@ -237,20 +236,13 @@ void st_train_tick(NtrCpu* c) {
     }
     st::train::active = g_train_count > 0;
     if (!g_train_count) return;
-    // Once per game frame (the projection may be loaded more than once in one): the buttons pressed in it.
-    const uint32_t vblank = ntr_rd32(c, 0x027FFC3C);
-    if (vblank == g_train_vblank) return;
-    g_train_vblank = vblank;
-    const uint32_t in = ntr_rd32(c, A->input_ptr);
-    if (in - 0x02000000u >= 0x400000u) return;
-    const uint32_t pressed = ntr_rd16(c, in + 0x122);
-    constexpr uint32_t kA = 0x001, kB = 0x002, kY = 0x800;  // (the DS's: on an Xbox pad B, A and X)
-    const int step = ((pressed & kB) ? 1 : 0) - ((pressed & kY) ? 1 : 0);
+    // The notches the frontend queued from the player's B / Y (Train controls "Gamepad"; taken once, however many
+    // times the projection is loaded in a frame).
+    const int step = st::train::gamepad.load() ? st::train::gear.exchange(0) : (st::train::gear = 0, 0);
     for (int i = 0; step && i < g_train_count; i++) {
         const uint32_t obj = g_trains[size_t(i)];
         const int notch = int(ntr_rd32(c, obj + kNotch));
         const int want = std::clamp(notch + step, 0, 3);
         if (want != notch) ntr_wr32(c, obj + kNotch, uint32_t(want));
     }
-    if (pressed & kA) st::train::whistle = true;
 }

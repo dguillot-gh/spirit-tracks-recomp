@@ -1,5 +1,12 @@
 # Spirit Tracks Recomp
 
+[![Build](https://github.com/dguillot-gh/spirit-tracks-recomp/actions/workflows/windows-exe.yml/badge.svg?branch=main)](https://github.com/dguillot-gh/spirit-tracks-recomp/actions/workflows/windows-exe.yml)
+[![Latest release](https://img.shields.io/github/v/release/dguillot-gh/spirit-tracks-recomp?include_prereleases&label=release)](https://github.com/dguillot-gh/spirit-tracks-recomp/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/dguillot-gh/spirit-tracks-recomp/total)](https://github.com/dguillot-gh/spirit-tracks-recomp/releases)
+[![Open issues](https://img.shields.io/github/issues/dguillot-gh/spirit-tracks-recomp)](https://github.com/dguillot-gh/spirit-tracks-recomp/issues)
+[![License](https://img.shields.io/github/license/dguillot-gh/spirit-tracks-recomp)](LICENSE)
+[![Discord](https://img.shields.io/badge/Discord-join-5865F2?logo=discord&logoColor=white)](https://discord.gg/P3nqgTarW)
+
 A native port of **The Legend of Zelda: Spirit Tracks** (Nintendo DS) to Windows and Android. The game's ARM9 code
 (the main program and all 114 overlays, about 32,500 functions) is statically recompiled to C and compiled ahead of
 time instead of emulated; the rest of the DS comes from [melonDS](https://github.com/melonDS-emu/melonDS). It is the
@@ -45,6 +52,20 @@ For anyone who wants to join.
 - D-pad controls and an analog stick (on-screen or a gamepad's left stick: walk with a light push, run at the rim),
   **with no ROM patch needed**: the port does what d0k3's D-pad patch does in the game's code itself, so a build from
   your clean dump has them too
+- Button actions (on by default, in the Buttons settings): where Link cannot move (the game's screens, a conversation
+  and its choices, the map, the train), the D-pad or stick moves a pointer on the touch screen, A touches there (hold
+  to drag) and B taps the back arrow, so the whole game plays on a controller. Holding L or R (an item out) brings
+  the pointer on Link to aim it: A draws the boomerang's path, aims the bow, places a bomb. On the train B leaves the corner
+  alone (it is Route there); on the Spirit Flute Left / Right (or the stick) slide the flute and L, R or X blows (R3 /
+  N blow anywhere; X elsewhere is the spin attack, as Y + B). On the train, d0k3's QoL overdrive natively: 2nd gear and reverse 1.5 times faster, L
+  or R held a boost (4 times), L + R in 2nd gear then either held 8 times
+- **Controls** setting (Buttons): *Auto* (a controller in use brings the pointer and hides the phone's on-screen
+  buttons; a touch brings them back), *Controller* (always: handhelds with built-in controls such as the AYN Thor or
+  Odin), *Touch* (never). Xbox button layout by default (the button labelled A is the DS's A); Nintendo is a choice.
+  Select + Start (either first) opens or closes the menu on PC and Android; L3 swaps the screen shown. With one screen
+  shown, the touch screen comes up while the pointer is in use.
+- Coming next: the train's gears on the triggers and a whistle button (the pointer works the lever and cord now),
+  and A turning a message's page (the pointer's A does now)
 - Plays the USA 1.0 release, not 1.1 (see [Which versions work](#which-versions-work)). Your clean dump, the
   D-pad patch or the D-pad + QoL patch: one build plays all three (built from the D-pad + QoL
   ROM by default; the QoL changes come only with the QoL ROM)
@@ -267,15 +288,18 @@ same place (the train leaving a station) into a camera move of 0.7 s; fades to s
 and "Depth of field" (Off / Cutscenes / Always, both in cutscenes by default) add black bars to the 3D (under the
 text and the HUD) and blur what is nearer or farther than the middle of the picture (OpenGL renderer).
 
-**Gamepad (PC):** Start taps the game's Menu button (on the touch screen), Select + Start opens the menu, L3 swaps the screen shown, R3 blows into the microphone. In the menu: D-pad, A to choose, B to close, L / R for the settings' categories (Display, Graphics, Game, Dev), Select for the next page.
+**Gamepad (PC):** Start taps the game's Menu button (on the touch screen), Select + Start opens the menu (on Android too, which a controller then drives the same way), L3 swaps the screen shown, R3 blows into the microphone. In the menu: D-pad, A to choose, B to close, L / R for the settings' categories (Display, Graphics, Game, Dev), Select for the next page.
 
 **Android:** touch is the stylus. The small buttons are the menu (≡), TOP (the top screen), ⟳ (portrait), MAP (the
 minimap), MIC, BLOW and LID. The menu has the renderer, widescreen, HD text, save states, the analog stick and
 "Move and resize controls".
 
-The D-pad (or the stick) moves Link, Y + D-pad walks, B slashes (with a direction: the other slash), A talks, picks up
-and taps in front of Link, A with a direction rolls. The field's own D-pad shortcuts move to Select + Right, Select +
-Down and Select + Up. These work on every ROM (native since 2026-11-25; on the patched ROMs the patch's own code does
+The D-pad (or the stick) moves Link, Y + D-pad walks, B slashes (with a direction: the other slash), Y + B or X spins,
+A talks to, picks up or hits the nearest person or thing in front of Link (else taps just in front of him), A with
+a direction rolls. The game's own button shortcuts move to Select: Select + Right
+the menu bar, Select + Down the map, Select + Left switches Link and Zelda, Select alone or Select + Up the
+Collection (with Button actions the game sees the face buttons and the D-pad only that way, as in the Phantom
+Hourglass port). These work on every ROM (native since 2026-11-25; on the patched ROMs the patch's own code does
 it). With the QoL patch L or R also blow the Spirit Flute and speed up the train (the patch's own readme has the full
 list).
 
