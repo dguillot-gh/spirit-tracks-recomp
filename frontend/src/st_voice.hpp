@@ -19,6 +19,10 @@ namespace st::voice {
 // Reads the index in `dir` (no index: voices stay off). Returns the number of lines found.
 int init(const std::filesystem::path& dir);
 bool enabled();
+// Whether a line is playing.
+bool speaking();
+// Letters drawn so far in any text box (on_char): a count that stops while the text waits for the player.
+uint64_t letters_drawn();
 
 // Mixes the playing line into the game's 48 kHz stereo samples (in place), ducking them while it plays.
 void mix(int16_t* samples, size_t frames);

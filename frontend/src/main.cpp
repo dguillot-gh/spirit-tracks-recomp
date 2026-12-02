@@ -599,6 +599,8 @@ public:
     // background (not in scripted test runs).
     void set_resume(bool continue_at_start, bool resume) { continue_ = continue_at_start, resume_ = resume; }
     void set_gl(st::GlPresenter* gl) { gl_ = gl; }
+    uint64_t voice_heard_ = 0;  // the last frame a recorded line was playing (ST_CUTSCENE's skipping)
+    uint64_t text_drawn_ = 0, letters_seen_ = 0;  // ...and the last frame a letter was drawn
 
     bool on_frame(const ntr::Frame& frame) override {
         const uint64_t f = ++frames_;
@@ -709,6 +711,20 @@ public:
             if (!pad_play) held |= st::stick_dpad(sx, sy);
         } else {
             st::set_stick(0.0f, 0.0f);
+        }
+        // Debugging (ST_CUTSCENE, st_cutscene.cpp): the dialogues skip themselves - a tap in the middle of the touch
+        // screen and A, by turns, while Link is not free (never on the field, where A would talk to someone), and only
+        // once the text waits: no letter drawn for half a second (a tap while it is drawn would show it at once, and a
+        // recorded line would start late against the game's own timing) and no recorded line playing (st_voice.hpp)
+        // for a third of a second.
+        if (st::voice::speaking()) voice_heard_ = f;
+        if (const uint64_t n = st::voice::letters_drawn(); n != letters_seen_) letters_seen_ = n, text_drawn_ = f;
+        if (st::cutscene_autoskip() && !link_free && f > voice_heard_ + 20 && f > text_drawn_ + 30) {
+            const uint64_t ph = f % 12;
+            if (ph < 2) touching = true, tx = kW / 2, ty = kH / 2;
+            if (ph == 6) held |= ntr::KeyA, pressed |= ntr::KeyA;
+            if ((ph == 0 || ph == 6) && st::pad_debug())
+                std::fprintf(stderr, "pad: cutscene skip, %s (frame %llu)\n", ph ? "A" : "tap", (unsigned long long)f);
         }
         // The hooks get the player's buttons, then the game what Layout leaves it.
         st::set_buttons(held, pressed);

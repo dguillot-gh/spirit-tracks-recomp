@@ -3,6 +3,7 @@
 #include "st_voice.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -34,11 +35,22 @@ struct Box {
 };
 
 std::mutex g_mutex;
+std::atomic<uint64_t> g_letters{0};  // letters drawn so far, any box (letters_drawn)
 std::filesystem::path g_dir;
 std::vector<Line> g_lines;
 std::unordered_map<uint32_t, Box> g_boxes;
 std::vector<int16_t> g_clip;  // the playing line, 48 kHz stereo
 size_t g_pos = 0;
+std::vector<int16_t> g_next;      // the line that waits for the playing one's end (start)
+constexpr double kWaitMax = 1.5;  // seconds left of a line that the next one waits for (more: it is cut)
+
+// The playing line ended: the one waiting, if any, plays now.
+void next_if_done() {
+    if (g_pos < g_clip.size() || g_next.empty()) return;
+    g_clip = std::move(g_next);
+    g_next.clear();
+    g_pos = 0;
+}
 float g_duck = 1.0f;          // the game's gain now (eased toward kDuck or 1)
 bool g_debug = false;
 
@@ -144,12 +156,21 @@ void start(int line) {
         std::fprintf(stderr, "voice: %s missing or not 16-bit PCM WAV\n", g_lines[line].id.c_str());
         return;
     }
-    if (g_pos < g_clip.size())  // (the box before closed before its line ended: worth knowing when recording)
+    // The box before closed before its line ended (the game's own timing - the opening's storybook turns its pages
+    // by itself - or the player): near its end, the new line waits for it rather than cut it off; else it is cut.
+    const double left = double(g_clip.size() - std::min(g_pos, g_clip.size())) / 2.0 / kRate;
+    if (left > 0 && left <= kWaitMax) {
+        std::fprintf(stderr, "voice: %s (waits %.1f s for the line before)\n", g_lines[line].id.c_str(), left);
+        g_next = std::move(clip);
+        return;
+    }
+    if (left > 0)  // (worth knowing when recording)
         std::fprintf(stderr, "voice: %s (the line before cut at %.1f of %.1f s)\n", g_lines[line].id.c_str(),
                      g_pos / 2.0 / kRate, g_clip.size() / 2.0 / kRate);
     else
         std::fprintf(stderr, "voice: %s\n", g_lines[line].id.c_str());
     g_clip = std::move(clip);
+    g_next.clear();
     g_pos = 0;
 }
 
@@ -184,10 +205,18 @@ bool enabled() {
     return !g_lines.empty();
 }
 
+uint64_t letters_drawn() { return g_letters.load(std::memory_order_relaxed); }
+
+bool speaking() {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    return g_pos < g_clip.size() || !g_next.empty();
+}
+
 void reset() {
     std::lock_guard<std::mutex> lock(g_mutex);
     g_boxes.clear();
     g_clip.clear();
+    g_next.clear();
     g_pos = 0;
 }
 
@@ -201,6 +230,7 @@ void on_clear(uint32_t canvas) {
 }
 
 void on_char(uint32_t canvas, uint16_t codepoint) {
+    g_letters.fetch_add(1, std::memory_order_relaxed);
     std::lock_guard<std::mutex> lock(g_mutex);
     if (g_lines.empty() || is_space(char16_t(codepoint))) return;
     Box& box = g_boxes[canvas];
@@ -242,6 +272,7 @@ void mix(int16_t* samples, size_t frames) {
     if (g_lines.empty()) return;
     const float step = 1.0f / (kRate * 0.15f);  // the music eases down or up over 150 ms
     for (size_t i = 0; i < frames; i++) {
+        next_if_done();
         const bool playing = g_pos < g_clip.size();
         g_duck += playing ? std::max(-step, kDuck - g_duck) : std::min(step, 1.0f - g_duck);
         for (int ch = 0; ch < 2; ch++) {
@@ -256,6 +287,7 @@ void mix(int16_t* samples, size_t frames) {
 void skip(size_t frames) {
     std::lock_guard<std::mutex> lock(g_mutex);
     g_pos = std::min(g_clip.size(), g_pos + frames * 2);
+    next_if_done();
 }
 
 }  // namespace st::voice
