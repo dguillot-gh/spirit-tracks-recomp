@@ -168,6 +168,12 @@ D-pad + QoL patch v0.9c; see [What you need](#what-you-need)).
    you to confirm. Your saves stay, and the game is built again for the new version. The check (GitHub's release list,
    at most every 6 hours, nothing about you is sent) can be turned off in Settings.
 
+**Linux (x86_64, new, tested in WSL only):**
+1. Download `SpiritTracks-x86_64.AppImage`, `chmod +x` it and run it.
+2. Select your ROM. With clang installed (`sudo apt install clang`, or your distribution's package) the game is built
+   with it for full speed; without it, with the built-in compiler (slower). Reports welcome on
+   [Phantom Hourglass #44](https://github.com/dguillot-gh/phantom-hourglass-recomp/issues/44).
+
 `SHA256SUMS.txt` in each release has the files' checksums. The version and commit are shown on the start screen
 (Android) and in the window title and menu (Windows).
 

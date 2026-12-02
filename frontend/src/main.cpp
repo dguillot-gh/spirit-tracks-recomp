@@ -1360,8 +1360,13 @@ bool first_run_setup(const fs::path& base, const fs::path& data_dir, fs::path& r
         const fs::path tools = data_dir / "build-tools";
         error = st::unpack_toolchain(u8(tools));
 #ifdef ST_PC_CLANG
-        // clang first (pc_optimizer.cpp): recompile to C, then clang -O2 compiles it; TinyCC only when that fails.
-        if (error.empty()) {
+        // clang first (pc_optimizer.cpp): recompile to C, then clang -O2 compiles it; TinyCC only when that fails, or
+        // when there is no clang (Linux: the system's, pc_optimizer_linux.cpp).
+        const bool have_clang = st::pc_opt_available();
+        if (error.empty() && !have_clang) {
+            std::fprintf(stderr, "setup: no clang installed: TinyCC (install clang for a faster game)\n");
+            error = st::build_game(u8(rom_path), u8(tools), u8(module), u8(data_dir / "build-work"), progress);
+        } else if (error.empty()) {
             const fs::path opt = st::pc_opt_dir(data_dir);
             std::error_code opt_ec;
             std::atomic<int> step{0};
