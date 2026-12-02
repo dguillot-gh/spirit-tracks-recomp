@@ -21,14 +21,16 @@ struct Views {
 
 // `stretch`: fill the whole window instead (the DS's shape is lost; Both splits the window between the two screens).
 // Widescreen: `wide_extra` DS pixels more on each side of the screen in layer `wide_layer` (0 top, 1 bottom, 2 both: the
-// game's 3D on both screens, main.cpp). Such a scene is one tall view the game splits between the screens (the opening
-// cutscene, the Tower of Spirits' rooms); it is drawn whole on one picture instead (third_party/CMakeLists.txt), shown
-// as the touch screen, wide, whatever the layout.
+// game's 3D on both screens, main.cpp; 3 the same, one view). With both, the two screens are shown, top above bottom,
+// whatever the layout (the title: a view on each). One view: a tall view the game splits between the screens (the
+// opening cutscene, the Tower of Spirits' rooms) is drawn whole on one picture instead (third_party/CMakeLists.txt),
+// shown alone as the touch screen.
 inline Views compute_views(float win_w, float win_h, Layout layout, bool stretch = false, int wide_extra = 0,
                            int wide_layer = 1) {
     constexpr float kW = 256, kH = 192;
     Views v;
-    if (wide_layer == 2) layout = Layout::Bottom, wide_layer = 1;
+    if (wide_layer == 2) layout = Layout::Both;
+    if (wide_layer == 3) layout = Layout::Bottom, wide_layer = 1;
     if (stretch) {
         v.top_shown = layout != Layout::Bottom;
         v.bottom_shown = layout != Layout::Top;
@@ -81,7 +83,7 @@ inline DualViews compute_views_dual(float win_w, float win_h, float second_w, fl
     d.second_layer = second_layer == 0 ? 0 : 1;
     const int main_layer = 1 - d.second_layer;
     // (Each display shows a single screen: its widescreen width as compute_views gives it alone.)
-    const auto one = [&](int layer) { return wide_layer == 2 ? layer : wide_layer; };
+    const auto one = [&](int layer) { return wide_layer >= 2 ? layer : wide_layer; };
     d.views = compute_views(win_w, win_h, main_layer == 0 ? Layout::Top : Layout::Bottom, stretch, wide_extra, one(main_layer));
     const Views s = compute_views(second_w, second_h, d.second_layer == 0 ? Layout::Top : Layout::Bottom, stretch, wide_extra,
                                   one(d.second_layer));

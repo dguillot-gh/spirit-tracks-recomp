@@ -132,7 +132,8 @@ std::atomic<bool> map_hidden{false};
 std::atomic<int> map_dy{0};
 }  // namespace st::pad
 
-extern "C" int ffcc_join_screens;  // (melonDS, third_party/CMakeLists.txt: two-screen 3D drawn whole on one screen)
+extern "C" int ffcc_join_screens;  // (melonDS, third_party/CMakeLists.txt: two-screen 3D, a split view drawn whole)
+extern "C" int ffcc_join_split;    // (the same: the projections changed so, counted)
 
 namespace {
 
@@ -990,9 +991,15 @@ private:
         }
         dual_3d_ = extra > 0 && frame.gl_texture && (dual_run_ >= 4 || (dual_3d_ && dual_still_ < 3));
         st::set_dual_screen_3d(dual_3d_);
-        // (Each frame then draws the whole tall view, whichever screen engine A is on: one screen shows it, the
-        // latest picture, layout.hpp.)
+        // (A tall view split between the screens is then drawn whole each frame, whichever screen engine A is on:
+        // one screen shows it, the touch screen, layout.hpp. Another two-screen scene, if any, shows both.)
         ffcc_join_screens = dual_3d_ ? 1 : 0;
+        if (new_frame) {
+            split_quiet_ = ffcc_join_split != split_seen_ ? 0 : std::min(split_quiet_ + 1, 1000);
+            split_seen_ = ffcc_join_split;
+        }
+        const bool one_view = dual_3d_ && split_quiet_ < 8;
+        const int shown_layer = one_view ? 3 : dual_3d_ ? 2 : frame.wide_layer;
         if (extra > 0 && frame.gl_texture && (moved || dual_3d_)) gl_->hold_wide(frame);
         const auto layer_wide = [&](int layer) { return extra > 0 && (dual_3d_ || layer == frame.wide_layer); };
         const auto layer_held = [&](int layer) { return dual_3d_ && layer != frame.wide_layer; };
@@ -1000,7 +1007,7 @@ private:
         int w = 0, h = 0;
         SDL_GetWindowSizeInPixels(window_, &w, &h);
         s_.wide_extra = extra;
-        s_.wide_layer = dual_3d_ ? 2 : frame.wide_layer;
+        s_.wide_layer = shown_layer;
         std::array<st::HudMove, 32> frame_hud{};
         int frame_hud_count = 0;
         {
@@ -1021,7 +1028,7 @@ private:
         if (two_displays) {
             const st::DualViews d = st::compute_views_dual(float(w), float(h), float(second_w), float(second_h),
                                                            st::second::layer(), view.stretch, extra,
-                                                           dual_3d_ ? 2 : frame.wide_layer);
+                                                           shown_layer);
             v = d.views;
             const int sl = d.second_layer;
             gl_->begin(second_w, second_h);
@@ -1033,7 +1040,7 @@ private:
             st::second::end();
         } else {
             const Layout shown = view.layout == Layout::Top && s_.pointer_shown.load() ? Layout::Bottom : view.layout;
-            v = st::compute_views(float(w), float(h), shown, view.stretch, extra, dual_3d_ ? 2 : frame.wide_layer);
+            v = st::compute_views(float(w), float(h), shown, view.stretch, extra, shown_layer);
         }
         gl_->begin(w, h);
         const float ui = std::max(1.0f, SDL_GetWindowDisplayScale(window_));
@@ -1045,15 +1052,17 @@ private:
         }
         if (v.bottom_shown) {
             // (Two-screen 3D: the whole view, engine A's picture of this frame, whichever screen it is on.)
-            if (dual_3d_) gl_->screen(frame, frame.wide_layer, v.bottom, view.smooth, true, false);
-            else gl_->screen(frame, 1, v.bottom, view.smooth, extra > 0, layer_held(1));
+            // (One view: the touch screen's own picture, kept while engine A is on the top screen. Both pictures hold the
+            // whole view, but each with its screen's 2D: the title's logo on the top one's, "Touch the screen" on the
+            // bottom one's; shown in turn they flickered.)
+            gl_->screen(frame, 1, v.bottom, view.smooth, extra > 0, layer_held(1));
             const bool hud_bot = extra > 0 && frame.wide_layer == 1;
             gl_->draw_hd_text(1, v.bottom, layer_wide(1) ? extra : 0, hud_bot ? frame_hud.data() : nullptr,
                               hud_bot ? frame_hud_count : 0);
             if (!v.top_shown && view.subtitles) {
                 gl_->draw_top_subtitles_on_bottom(v.bottom, layer_wide(1) ? extra : 0, ui);
             }
-            if (!dual_3d_) draw_pointer(v.bottom, layer_wide(1) ? extra : 0);  // (two-screen 3D: no touch screen shown)
+            if (!one_view) draw_pointer(v.bottom, layer_wide(1) ? extra : 0);  // (one view: no touch screen shown)
         }
         // The minimap: the screen not shown, small, where the phone's pad put it (st::pad::map_*), like a game's
         // corner map. The same picture as that screen would show, kept to its own shape inside the rectangle.
@@ -1411,6 +1420,7 @@ private:
     bool last_blow_ = false;         // (the debug log's blow on / off)
     int map_input_quiet_ = 1000;  // frames since the player last moved Link (the minimap's cutscene check)
     int map_touch_frames_ = 0;    // frames the touch screen has been held (the same check)
+    int split_seen_ = 0, split_quiet_ = 1000;  // two-screen 3D: ffcc_join_split last seen, frames since it changed
     int last_wide_layer_ = -1;    // two-screen 3D: the screen engine A was on last frame,
     int dual_run_ = 0;            // frames in a row it changed screens,
     int dual_still_ = 0;          // frames since it last did,

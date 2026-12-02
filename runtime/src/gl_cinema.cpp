@@ -7,6 +7,10 @@
 #include "OpenGLSupport.h"
 #include "runtime_internal.hpp"
 
+namespace melonDS {
+extern int FfccTranslucentDepth;  // (third_party/CMakeLists.txt: the depth given to post() has the translucent polygons)
+}
+
 namespace ntr {
 
 namespace {
@@ -130,6 +134,8 @@ bool GlCinema::frame(bool cutscene) {
     const auto toward = [&](float v, float to) { return v < to ? std::min(to, v + step) : std::max(to, v - step); };
     bars_ = toward(bars_, want(bars_mode));
     dof_ = toward(dof_, want(dof_mode));
+    // (Smoke, steam: translucent, the DS keeps the depth of what is behind them; for the blur, their own.)
+    melonDS::FfccTranslucentDepth = dof_ > 0 ? 1 : 0;
     return bars_ != bars || dof_ != dof;
 }
 
