@@ -1,9 +1,9 @@
 // The Legend of Zelda: Spirit Tracks -- native recomp, the program (PC and Android).
 //
 // One window showing one DS screen at a time (the touch screen by default), scaled to fit at the DS's aspect ratio
-// (black bars, never cropped). The mouse or a finger is the stylus. Microphone: hold M (or click the right stick) for
-// generated noise, or N / BLOW for the bundled blow sample. Lid: hold C to close the DS. F1 or Esc opens the menu (PC);
-// the Android app has its own (StMenu).
+// (black bars, never cropped). The mouse or a finger is the stylus. Microphone: hold M, N or BLOW (or click the right
+// stick) for the bundled blow sample (on the Spirit Flute, with the stylus held on it). Lid: hold C to close the DS.
+// F1 or Esc opens the menu (PC); the Android app has its own (StMenu).
 // Save states: 12 slots in <data>/states (slot-NN.state, .png both screens when taken, .txt when); F5 saves to the slot
 // chosen in the menu, F8 loads it. The cartridge save (the game's own saving) is never touched by them.
 // Continue: quitting (and on the phone, going to the background) first writes a "resume" state (resume.state, .png,
@@ -395,7 +395,7 @@ ntr::VideoSettings video_for(const Settings& s) {
 }
 
 // ---- --input-script: scripted input and screenshots for unattended tests --------------------------------------------
-//   <frame> press A+Up [frames]   <frame> touch x,y [frames]   <frame> blow [frames]   <frame> shot file.png
+//   <frame> press A+Up [frames]   <frame> touch x,y [frames]   <frame> blow [frames] (blowsample: the sample)   <frame> shot file.png
 //   <frame> savestate N   <frame> loadstate N   <frame> quit
 //   <frame> view yaw pitch x y dolly   (testing the camera: a view of our own, Runtime::set_view_offset; all 0: off)
 struct ScriptStep {
@@ -406,6 +406,7 @@ struct ScriptStep {
     std::string window_shot;  // winshot PATH: the window as shown (layout, bars), not the DS screens
     bool quit = false;
     bool blow = false;  // the microphone hears blowing
+    bool blow_sample = false;  // blowsample: the microphone hears the bundled blow sample
     bool view = false;  // view yaw pitch x y dolly
     std::array<double, 5> camera{};
     int save_slot = 0, load_slot = 0;  // savestate N / loadstate N
@@ -436,8 +437,8 @@ bool load_script(const fs::path& p, std::vector<ScriptStep>& out, std::string& e
         ss >> cmd;
         if (cmd == "quit") {
             s.quit = true;
-        } else if (cmd == "blow") {
-            s.blow = true;
+        } else if (cmd == "blow" || cmd == "blowsample") {
+            (cmd == "blow" ? s.blow : s.blow_sample) = true;
             uint64_t frames;
             if (ss >> frames) s.frames = frames;
         } else if (cmd == "savestate" || cmd == "loadstate") {
@@ -644,6 +645,7 @@ public:
                 if (f == st.frame) pressed |= st.buttons;
                 if (st.tx >= 0) touching = true, tx = st.tx, ty = st.ty;
                 if (st.blow) blow = true;
+                if (st.blow_sample) blow_sample = true;
             }
         }
         // Button actions (st_actions.hpp): the game's own code reads the player's buttons where it reads the stylus
@@ -2528,8 +2530,10 @@ int main(int argc, char** argv) {
             st::train::ls_held = on && SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_LEFT_STICK);
         }
         shared.fast_forward = !menu_open && keys[SDL_SCANCODE_GRAVE];
-        // The microphone: M, or the right stick's click, is generated noise (shouting); N plays the bundled blow sample.
-        shared.blow = (!menu_open && keys[SDL_SCANCODE_M]) ||
+        // The microphone: M (the key marked M, wherever the layout puts it: on AZERTY it is QWERTY's ;), N, or the
+        // right stick's click blows (the bundled blow sample, runtime/src/melon_platform.cpp).
+        static const SDL_Scancode key_m = SDL_GetScancodeFromKey(SDLK_M, nullptr);
+        shared.blow = (!menu_open && (keys[SDL_SCANCODE_M] || (key_m != SDL_SCANCODE_UNKNOWN && keys[key_m]))) ||
                       (pad && SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_RIGHT_STICK)) || st::pad::blow.load();
         shared.blow_sample = (!menu_open && keys[SDL_SCANCODE_N]) || st::pad::blow_sample.load();
         // The lid: closed while C is held (or the pad's Lid button is on).
