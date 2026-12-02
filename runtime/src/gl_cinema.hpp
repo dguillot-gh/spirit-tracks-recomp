@@ -25,15 +25,22 @@ public:
     // The hook: the 3D picture in `color` (its depth in `depth`, or 0), `w` x `h` pixels.
     void post(unsigned color, unsigned depth, int w, int h, int scale);
     // The GL context was made again (another renderer): its objects are gone, make them again when next needed.
-    void forget() { program_ = vao_ = fb_ = copy_fb_ = copy_tex_ = 0, w_ = h_ = 0, failed_ = false; }
+    void forget() {
+        program_ = tile_program_ = vao_ = fb_ = copy_fb_ = copy_tex_ = tile_tex_ = 0;
+        w_ = h_ = tile_w_ = tile_h_ = 0, failed_ = false;
+    }
+    // Where the depth of field focuses, in the picture's 0-1 (y down): its middle a little low by default.
+    void set_focus_point(float x, float y) { focus_x_ = x, focus_y_ = y; }
 
 private:
     void release();
-    bool ensure(int w, int h);
+    bool ensure(int w, int h, int tile);
 
     float bars_ = 0, dof_ = 0;  // 0 to 1: how far in
     unsigned program_ = 0, vao_ = 0, fb_ = 0, copy_fb_ = 0, copy_tex_ = 0;
-    int w_ = 0, h_ = 0;
+    unsigned tile_program_ = 0, tile_tex_ = 0;  // the foreground's largest blur, a tile a pixel
+    int w_ = 0, h_ = 0, tile_w_ = 0, tile_h_ = 0;
+    float focus_x_ = 0.5f, focus_y_ = 0.55f;
     bool failed_ = false;
 };
 
