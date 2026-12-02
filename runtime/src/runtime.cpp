@@ -367,6 +367,11 @@ void RuntimeImpl::end_frame() {
         frame.wide_layer = drawn_swap ? 0 : 1;
         frame.hud_absent = melonDS::FfccHudSeen;
         // (Bars and blur coming in or going out: the 3D is drawn again with them even if the scene did not change.)
+        if (cinema_ && gx_ && gx_->find_focus) {
+            float u = 0, v = 0;
+            gx_->focus_point(u, v);
+            cinema_->set_focus_point(u, v);
+        }
         if (cinema_ && cinema_->frame(melonDS::FfccHudSeen > 20)) n.GPU.GPU3D.RenderFrameIdentical = false;
         if (melonDS::FfccHudEdges) {
             frame.hud_moves = std::clamp(melonDS::FfccHudMovedCount, 0, 32);
@@ -1087,6 +1092,13 @@ void RuntimeImpl::set_cinema(int bars, int depth_of_field) {
     }
     cinema_->bars_mode = bars;
     cinema_->dof_mode = depth_of_field;
+    // (The depth of field follows what moves: the scenes' objects, from their GX commands.)
+    if (depth_of_field && !gx_) {
+        gx_ = std::make_unique<gx::Streams>(nds->GPU.GPU3D);
+        gx_->interpolate = video_.interpolate && !video_.display_rate && !options.gx_check;
+        gx_->display_rate = video_.display_rate && !options.gx_check;
+    }
+    if (gx_) gx_->find_focus = depth_of_field != 0;
 }
 
 void RuntimeImpl::set_smooth_cuts(bool on) {

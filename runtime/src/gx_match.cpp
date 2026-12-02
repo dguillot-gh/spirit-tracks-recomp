@@ -1341,6 +1341,89 @@ std::vector<std::pair<size_t, size_t>> chunk_pairs(const std::vector<Entry>& a, 
 }
 
 // ---------------------------------------------------------------------------------------------------------------
+// What moves (the depth of field's focus)
+
+namespace {
+
+// A chunk as seen: where it stands in the world (its first draw's origin, the camera taken out), the middle of its draws
+// in front of the eye on the picture (0-1, y down) and their depth (units ahead), and whether all of them are solid
+// (opaque, not shadows: smoke and steam drift, they are not what the camera follows).
+struct Spot {
+    bool placed = false, seen = false, solid = true;
+    std::array<double, 3> at{};
+    double u = 0, v = 0, depth = 0;
+};
+
+std::vector<Spot> spots(const std::vector<Entry>& e, const std::vector<Chunk>& c) {
+    std::vector<Spot> out(c.size());
+    const size_t cam = camera_load(e);
+    Affine cm, ci;
+    const bool world = cam != SIZE_MAX && cam + size_t(entry_count(e[cam].op)) <= e.size() && read_affine(e, cam, cm) &&
+                       inverse(cm, ci);
+    std::vector<int> n(c.size(), 0);
+    for (const Draw& d : draws(e)) {
+        const auto it = std::upper_bound(c.begin(), c.end(), d.index, [](size_t i, const Chunk& x) { return i < x.first; });
+        if (it == c.begin()) continue;
+        const size_t k = size_t(it - c.begin()) - 1;
+        Spot& s = out[k];
+        if (world && !s.placed) {
+            std::array<double, 3> w = vec_mul({d.pos[3][0], d.pos[3][1], d.pos[3][2]}, ci.r);
+            for (int j = 0; j < 3; j++) w[size_t(j)] += ci.t[size_t(j)];
+            s.at = w, s.placed = true;
+        }
+        if (((d.attr >> 16) & 31) != 31 || ((d.attr >> 4) & 3) == 3) s.solid = false;
+        if (d.w <= 0) continue;
+        s.u += d.x / 256.0, s.v += d.y / 192.0, s.depth += -d.view[2], ++n[k];
+    }
+    for (size_t k = 0; k < c.size(); k++)
+        if (n[k]) out[k].seen = true, out[k].u /= n[k], out[k].v /= n[k], out[k].depth /= n[k];
+    return out;
+}
+
+}  // namespace
+
+bool moving_focus(const std::vector<Entry>& a, const std::vector<Entry>& b, double held_u, double held_v, double& u,
+                  double& v, std::string* why) {
+    const std::vector<Chunk> ca = chunks(a), cb = chunks(b);
+    const std::vector<Spot> sa = spots(a, ca), sb = spots(b, cb);
+    const auto pairs = chunk_pairs(a, b, ca, cb);
+    // What most of the scene does (the median move): the camera's own, where the camera load does not carry all of it
+    // (a camera that follows the train, placed by another matrix). What moves is what does otherwise.
+    std::array<double, 3> common{};
+    {
+        std::array<std::vector<double>, 3> d;
+        for (const auto& [i, j] : pairs)
+            if (sa[i].placed && sb[j].placed)
+                for (size_t k = 0; k < 3; k++) d[k].push_back(sb[j].at[k] - sa[i].at[k]);
+        if (d[0].empty()) return false;
+        for (size_t k = 0; k < 3; k++) {
+            std::nth_element(d[k].begin(), d[k].begin() + long(d[k].size() / 2), d[k].end());
+            common[k] = d[k][d[k].size() / 2];
+        }
+    }
+    double best = 1e9;
+    for (const auto& [i, j] : pairs) {
+        const Spot &x = sa[i], &y = sb[j];
+        if (!x.placed || !y.placed || !y.seen || !y.solid || y.depth < 1) continue;
+        if (y.u < 0.05 || y.u > 0.95 || y.v < 0.08 || y.v > 0.92) continue;
+        double moved = 0;
+        for (size_t k = 0; k < 3; k++) moved = std::max(moved, std::abs(y.at[k] - x.at[k] - common[k]));
+        // (Moved across the view: a fraction of its distance. Not by half a unit or more: another object.)
+        if (moved / y.depth < 0.002 || moved >= 0.5) continue;
+        double score = std::hypot((y.u - 0.5) * 1.5, y.v - 0.5);
+        if (std::hypot((y.u - held_u) * 1.5, y.v - held_v) < 0.08) score -= 0.1;  // (what it followed: keep it)
+        if (why) {
+            char line[160];
+            std::snprintf(line, sizeof line, "  chunk %zu at %.2f,%.2f depth %.1f moved %.3f score %.2f\n", j, y.u, y.v,
+                          y.depth, moved, score);
+            *why += line;
+        }
+        if (score < best) best = score, u = y.u, v = y.v;
+    }
+    return best < 1e9;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
 // Cameras (transitions between shots)
 
 namespace {

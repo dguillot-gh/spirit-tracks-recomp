@@ -81,6 +81,15 @@ public:
     bool smooth_cuts = false;
     static constexpr int kCutFrames = 42;  // 0.7 s
 
+    // The depth of field's focus: on each new scene, the object that moves nearest the middle of the picture
+    // (moving_focus), held a second and a half after it stops; else the middle, a little low. On the picture, 0-1, y
+    // down, gliding from one to the next. For the screen of the latest scene (with 3D on both, each has its own).
+    bool find_focus = false;
+    void focus_point(float& u, float& v) const {
+        const Focus& f = focus_[prev_.swap ? 1 : 0];
+        u = float(f.su), v = float(f.sv);
+    }
+
 private:
     static void command_hook(void* self, uint8_t op, uint32_t param);
     static void oam_hook(void* self, int engine, uint16_t* oam);
@@ -160,6 +169,22 @@ private:
         Camera last;         // the camera it showed last (where a transition that starts during one begins)
         double last_depth = 0;
     } cut_;
+    void update_focus(const Scene& prev, const Scene& scene);
+    static constexpr int kFocusHold = 45;  // scenes
+    // The point glides towards what it follows (kFocusGlide of the way each scene), and a new object away from it is
+    // followed only once found kFocusConfirm scenes in a row: a detection off for a scene does not move the focus.
+    static constexpr double kFocusGlide = 0.15, kFocusFar = 0.12;
+    static constexpr int kFocusConfirm = 4;
+    struct Focus {
+        double u = 0.5, v = 0.55;    // what it follows
+        double su = 0.5, sv = 0.55;  // the point shown, gliding to it (or to the middle)
+        double pu = 0, pv = 0;       // a new object away from it, found `pending` scenes in a row
+        int pending = 0;
+        int age = 1000;            // scenes since something moved
+        std::vector<Entry> last;  // the screen's scene before
+    } focus_[2];                  // each screen's (Scene::swap)
+    int focus_split_seen_ = 0;
+    bool focus_log_ = false;
     double between_x_ = 0;  // (render_between: x of the frame being drawn)
     std::vector<double> trace_out_;  // where the last blended frame drew each draw of its scene (trace_blend)
     uint64_t trace_out_vblank_ = 0;  // that scene's VBlank (0: none)

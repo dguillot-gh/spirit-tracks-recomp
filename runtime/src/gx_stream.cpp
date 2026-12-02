@@ -19,6 +19,8 @@ void (*FfccOamHook)(void*, int, u16*) = nullptr;
 void* FfccOamHookContext = nullptr;
 }  // namespace melonDS
 
+extern "C" int ffcc_join_split;  // (third_party/CMakeLists.txt: two-screen 3D's projections joined into one view)
+
 namespace ntr::gx {
 
 namespace {
@@ -106,6 +108,7 @@ Streams::Streams(melonDS::GPU3D& gpu3d) : g_(gpu3d) {
     melonDS::FfccGxVBlankHook = &Streams::vblank_hook;
     melonDS::FfccOamHookContext = this;
     melonDS::FfccOamHook = &Streams::oam_hook;
+    focus_log_ = std::getenv("ST_FOCUS_LOG") != nullptr;
     if (const char* env = std::getenv("ST_GX_TRACE")) {
         unsigned long long from = 0, to = 0;
         if (std::sscanf(env, "%llu-%llu", &from, &to) == 2 && to >= from) {
@@ -249,6 +252,7 @@ void Streams::on_vblank(bool flushed) {
             }
         }
     }
+    if (have_prev_ && flushed && find_focus) update_focus(prev_, scene);
     if (have_prev_) {
         if (probe) add_probe(prev_, scene);
         if (dump_at_vblank && scene.vblank >= dump_at_vblank) {
@@ -496,6 +500,49 @@ void Streams::set_view(const View& v) {
         log("view: the game's own\n");
     }
     view_ = v;
+}
+
+void Streams::update_focus(const Scene& prev, const Scene& scene) {
+    // Compared with the scene before on the same screen: with 3D on both screens, scenes alternate between them. Shown
+    // as one view (the projections joined: ffcc_join_split counts them), each screen's picture is half of it, and the
+    // point is both screens'. (Scene::swap, engine A on the top screen, is the lower half: the views are joined as the
+    // game's projections place them.)
+    const bool joined = prev.swap != scene.swap && ffcc_join_split != focus_split_seen_;
+    focus_split_seen_ = ffcc_join_split;
+    Focus& f = focus_[scene.swap ? 1 : 0];
+    f.age = std::min(f.age + 1, 1000);
+    const double half = scene.swap ? 0.5 : 0.0;
+    double hu = f.age <= kFocusHold ? f.u : 0.5, hv = f.age <= kFocusHold ? f.v : 0.55;  // (what it follows)
+    if (joined) hu = 0.5 + (hu - 0.5) * 2, hv = (hv - half) * 2;
+    std::string why;
+    double u = 0, v = 0;
+    const bool found = !f.last.empty() && moving_focus(f.last, scene.entries, hu, hv, u, v, focus_log_ ? &why : nullptr);
+    f.last = scene.entries;
+    if (found) {
+        if (joined) u = 0.5 + (u - 0.5) / 2, v = half + v / 2;
+        const auto apart = [](double x0, double y0, double x1, double y1) { return std::hypot((x0 - x1) * 1.5, y0 - y1); };
+        if (f.age > kFocusHold || apart(u, v, f.u, f.v) < kFocusFar) {
+            f.u = u, f.v = v, f.age = 0, f.pending = 0;  // (the same object, or nothing followed)
+        } else {
+            f.pending = f.pending > 0 && apart(u, v, f.pu, f.pv) < kFocusFar ? f.pending + 1 : 1;
+            f.pu = u, f.pv = v;
+            if (f.pending >= kFocusConfirm) f.u = u, f.v = v, f.age = 0, f.pending = 0;
+        }
+    } else {
+        f.pending = 0;
+    }
+    const bool held = f.age <= kFocusHold;
+    f.su += ((held ? f.u : 0.5) - f.su) * kFocusGlide;
+    f.sv += ((held ? f.v : 0.55) - f.sv) * kFocusGlide;
+    if (joined) {  // (one view: both screens' scenes follow the same point)
+        Focus& o = focus_[scene.swap ? 0 : 1];
+        std::vector<Entry> keep = std::move(o.last);
+        o = f;
+        o.last = std::move(keep);
+    }
+    if (focus_log_)
+        log("focus: vb %llu, screen %d%s: %s, at %.2f,%.2f\n%s", (unsigned long long)vblanks_, int(scene.swap),
+            joined ? " (joined)" : "", found ? "found" : "nothing moves", f.su, f.sv, why.c_str());
 }
 
 void Streams::check_cut(const Scene& prev, const Scene& scene) {

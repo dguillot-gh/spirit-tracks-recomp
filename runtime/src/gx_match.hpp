@@ -147,6 +147,12 @@ std::vector<size_t> entry_map(const std::vector<Entry>& a, const std::vector<Ent
 // four frames in a row (the previous blend, `a`, this blend, `b`) should take steps of the same size: a "smooth" line
 // gives how far they are from it (the change in step, in screen pixels: 0.1 is a tenth of a pixel), and the draws
 // worst at it. `this_out` gets where this blend drew each draw of `b`, for the next call.
+// The depth of field's focus in `b`: the solid object that moved in the world since `a` (the camera's own moves taken
+// out) nearest the middle of the picture, keeping to the one near (held_u, held_v) if it still moves. As u, v on the
+// picture (0-1, y down). False when nothing moves. `why`: each candidate, for a log.
+bool moving_focus(const std::vector<Entry>& a, const std::vector<Entry>& b, double held_u, double held_v, double& u,
+                  double& v, std::string* why = nullptr);
+
 std::string trace_blend(const std::vector<Entry>& a, const std::vector<Entry>& b, const std::vector<Entry>& out,
                         double t, const std::vector<char>& why, double threshold,
                         const std::vector<double>* prev_out = nullptr, std::vector<double>* this_out = nullptr);

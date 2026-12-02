@@ -37,15 +37,25 @@ void main() {
 // |w - w_focus| / w). In front of the depth in focus is the foreground (near), behind it the background.
 constexpr const char* kCommon = R"(
 uniform sampler2D uDepth;
+uniform sampler2D uFocus;  // the depth in focus, eased from frame to frame (kFocusFragment), packed in a pixel's bytes
 uniform vec2 uFocusPoint;
 
-float focus_depth() {
+float unpack_depth(vec4 c) { return dot(c, vec4(1.0, 1.0 / 255.0, 1.0 / 65025.0, 1.0 / 16581375.0)); }
+vec4 pack_depth(float v) {
+    vec4 e = fract(clamp(v, 0.0, 0.9999999) * vec4(1.0, 255.0, 65025.0, 16581375.0));
+    return e - e.yzww * vec4(1.0 / 255.0, 1.0 / 255.0, 1.0 / 255.0, 0.0);
+}
+
+// The depth at the point in focus this frame: the nearest of nine around it.
+float focus_here() {
     float focus = 1.0;
     for (int y = -1; y <= 1; y++)
         for (int x = -1; x <= 1; x++)
-            focus = min(focus, texture(uDepth, uFocusPoint + vec2(float(x) * 0.06, float(y) * 0.08)).r);
+            focus = min(focus, texture(uDepth, uFocusPoint + vec2(float(x) * 0.04, float(y) * 0.05)).r);
     return focus;
 }
+
+float focus_depth() { return unpack_depth(texelFetch(uFocus, ivec2(0, 0), 0)); }
 
 float coc(float d, float focus) {
     if (d >= 0.99999) return 1.0;  // (nothing drawn: the far plane)
@@ -54,6 +64,20 @@ float coc(float d, float focus) {
 
 // The foreground's blur only (0 at and behind the depth in focus).
 float near_coc(float d, float focus) { return d < focus ? coc(d, focus) : 0.0; }
+)";
+
+// The depth in focus (one pixel): towards the depth at the point in focus by uRate of the way (in proportion: a
+// focus pull, as fast from 2 to 4 units as from 20 to 40), from the one the frame before had (uPrevFocus).
+constexpr const char* kFocusFragment = R"(
+out vec4 color;
+uniform sampler2D uPrevFocus;
+uniform float uRate;
+
+void main() {
+    float now = max(focus_here(), 1e-6);
+    float was = max(unpack_depth(texelFetch(uPrevFocus, ivec2(0, 0), 0)), 1e-6);
+    color = pack_depth(uRate >= 1.0 ? now : exp(mix(log(was), log(now), uRate)));
+}
 )";
 
 // The foreground's tiles: each pixel of this small picture is the largest foreground blur in its tile of the picture
@@ -93,7 +117,7 @@ uniform float uRadius;   // the largest blur, in pixels (0: none)
 uniform float uBar;      // each bar's height, as a fraction of the picture
 uniform int uHasDepth;
 uniform int uDebug;      // (ST_DOF_DEBUG: 1 how out of focus each pixel is, white = most; 2 the depth; 3 the focus;
-                         //  4 the foreground's reach)
+                         //  4 the foreground's reach; 5 none; each with the point in focus, red)
 const float golden = 2.39996323;
 
 void main() {
@@ -114,6 +138,14 @@ void main() {
         for (int x = -1; x <= 1; x++)
             reach = max(reach, texture(uTiles, uv + vec2(x, y) * uTileUv).r);
     if (uDebug != 0) {
+        if (length((uv - uFocusPoint) * vec2(1.0, 0.6)) < 0.008) {  // (the point in focus)
+            color = vec4(1.0, 0.0, 0.0, 1.0);
+            return;
+        }
+        if (uDebug == 5) {
+            color = c;
+            return;
+        }
         color = uDebug == 1 ? vec4(vec3(own), 1.0) : uDebug == 2 ? vec4(d, fract(d * 16.0), fract(d * 256.0), 1.0)
               : uDebug == 3 ? vec4(vec3(focus), 1.0) : vec4(reach, own, 0.0, 1.0);
         return;
@@ -229,7 +261,10 @@ void GlCinema::release() {
     if (copy_fb_) glDeleteFramebuffers(1, &copy_fb_);
     if (copy_tex_) glDeleteTextures(1, &copy_tex_);
     if (tile_tex_) glDeleteTextures(1, &tile_tex_);
-    program_ = tile_program_ = vao_ = fb_ = copy_fb_ = copy_tex_ = tile_tex_ = 0;
+    if (focus_program_) glDeleteProgram(focus_program_);
+    if (focus_tex_[0]) glDeleteTextures(2, focus_tex_);
+    program_ = tile_program_ = focus_program_ = vao_ = fb_ = copy_fb_ = copy_tex_ = tile_tex_ = 0;
+    focus_tex_[0] = focus_tex_[1] = 0;
     w_ = h_ = tile_w_ = tile_h_ = 0;
 }
 
@@ -250,13 +285,17 @@ bool GlCinema::ensure(int w, int h, int tile) {
     if (!program_) {
         program_ = link(kFragment);
         tile_program_ = link(kTileFragment);
-        if (!program_ || !tile_program_) {
+        focus_program_ = link(kFocusFragment);
+        if (!program_ || !tile_program_ || !focus_program_) {
             failed_ = true;
             return false;
         }
         glGenVertexArrays(1, &vao_);
         glGenFramebuffers(1, &fb_);
         glGenFramebuffers(1, &copy_fb_);
+        focus_tex_[0] = make_texture(1, 1, GL_NEAREST);
+        focus_tex_[1] = make_texture(1, 1, GL_NEAREST);
+        focus_fresh_ = true;
     }
     if (w != w_ || h != h_) {
         if (copy_tex_) glDeleteTextures(1, &copy_tex_);
@@ -275,8 +314,8 @@ bool GlCinema::ensure(int w, int h, int tile) {
 void GlCinema::post(unsigned color, unsigned depth, int w, int h, int scale) {
     if (!active() || w <= 0 || h <= 0) return;
     // The GL state the 3D renderer and the compositor after it rely on.
-    GLint fb_draw = 0, fb_read = 0, program = 0, vao = 0, tex0 = 0, tex1 = 0, tex2 = 0, active_tex = 0, viewport[4] = {};
-    GLint sampler0 = 0, sampler1 = 0, sampler2 = 0;
+    GLint fb_draw = 0, fb_read = 0, program = 0, vao = 0, tex0 = 0, tex1 = 0, tex2 = 0, tex3 = 0, active_tex = 0;
+    GLint viewport[4] = {}, sampler0 = 0, sampler1 = 0, sampler2 = 0, sampler3 = 0;
     glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &fb_draw);
     glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &fb_read);
     glGetIntegerv(GL_CURRENT_PROGRAM, &program);
@@ -292,6 +331,9 @@ void GlCinema::post(unsigned color, unsigned depth, int w, int h, int scale) {
     glActiveTexture(GL_TEXTURE2);
     glGetIntegerv(GL_TEXTURE_BINDING_2D, &tex2);
     glGetIntegerv(GL_SAMPLER_BINDING, &sampler2);
+    glActiveTexture(GL_TEXTURE3);
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &tex3);
+    glGetIntegerv(GL_SAMPLER_BINDING, &sampler3);
     const GLboolean depth_test = glIsEnabled(GL_DEPTH_TEST), stencil_test = glIsEnabled(GL_STENCIL_TEST),
                     blend = glIsEnabled(GL_BLEND), scissor = glIsEnabled(GL_SCISSOR_TEST);
 
@@ -299,6 +341,7 @@ void GlCinema::post(unsigned color, unsigned depth, int w, int h, int scale) {
     const float radius = depth ? 5.0f * float(std::max(scale, 1)) * dof_ease : 0.0f;
     // (A tile at least as wide as the largest blur: the 3 x 3 tiles around a pixel hold all that can reach it.)
     const int tile = std::max(8, int(std::ceil(5.0f * float(std::max(scale, 1)))));
+    if (radius <= 0) focus_fresh_ = true;
     if (ensure(w, h, tile)) {
         glDisable(GL_SCISSOR_TEST);
         glDisable(GL_DEPTH_TEST);
@@ -312,6 +355,23 @@ void GlCinema::post(unsigned color, unsigned depth, int w, int h, int scale) {
         glBindTexture(GL_TEXTURE_2D, depth);
         glBindSampler(1, 0);
         if (radius > 0) {
+            // The depth in focus.
+            glBindFramebuffer(GL_FRAMEBUFFER, fb_);
+            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, focus_tex_[focus_cur_], 0);
+            glDrawBuffers(1, &attachment);
+            glViewport(0, 0, 1, 1);
+            glActiveTexture(GL_TEXTURE3);
+            glBindTexture(GL_TEXTURE_2D, focus_tex_[1 - focus_cur_]);
+            glBindSampler(3, 0);
+            glUseProgram(focus_program_);
+            glUniform1i(glGetUniformLocation(focus_program_, "uDepth"), 1);
+            glUniform1i(glGetUniformLocation(focus_program_, "uPrevFocus"), 3);
+            glUniform2f(glGetUniformLocation(focus_program_, "uFocusPoint"), focus_x_, focus_y_);
+            glUniform1f(glGetUniformLocation(focus_program_, "uRate"), focus_fresh_ ? 1.0f : 0.12f);
+            glDrawArrays(GL_TRIANGLES, 0, 3);
+            glBindTexture(GL_TEXTURE_2D, focus_tex_[focus_cur_]);
+            focus_cur_ = 1 - focus_cur_;
+            focus_fresh_ = false;
             // The foreground's tiles.
             glBindFramebuffer(GL_FRAMEBUFFER, fb_);
             glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tile_tex_, 0);
@@ -319,6 +379,7 @@ void GlCinema::post(unsigned color, unsigned depth, int w, int h, int scale) {
             glViewport(0, 0, tile_w_, tile_h_);
             glUseProgram(tile_program_);
             glUniform1i(glGetUniformLocation(tile_program_, "uDepth"), 1);
+            glUniform1i(glGetUniformLocation(tile_program_, "uFocus"), 3);
             glUniform2f(glGetUniformLocation(tile_program_, "uFocusPoint"), focus_x_, focus_y_);
             glUniform2f(glGetUniformLocation(tile_program_, "uTileUv"), tile_u, tile_v);
             glDrawArrays(GL_TRIANGLES, 0, 3);
@@ -344,6 +405,7 @@ void GlCinema::post(unsigned color, unsigned depth, int w, int h, int scale) {
         glUniform1i(glGetUniformLocation(program_, "uColor"), 0);
         glUniform1i(glGetUniformLocation(program_, "uDepth"), 1);
         glUniform1i(glGetUniformLocation(program_, "uTiles"), 2);
+        glUniform1i(glGetUniformLocation(program_, "uFocus"), 3);
         glUniform2f(glGetUniformLocation(program_, "uTileUv"), tile_u, tile_v);
         glUniform2f(glGetUniformLocation(program_, "uFocusPoint"), focus_x_, focus_y_);
         glUniform2f(glGetUniformLocation(program_, "uTexel"), 1.0f / float(w), 1.0f / float(h));
@@ -371,6 +433,9 @@ void GlCinema::post(unsigned color, unsigned depth, int w, int h, int scale) {
     glActiveTexture(GL_TEXTURE2);
     glBindTexture(GL_TEXTURE_2D, GLuint(tex2));
     glBindSampler(2, GLuint(sampler2));
+    glActiveTexture(GL_TEXTURE3);
+    glBindTexture(GL_TEXTURE_2D, GLuint(tex3));
+    glBindSampler(3, GLuint(sampler3));
     glActiveTexture(GLenum(active_tex));
     glViewport(viewport[0], viewport[1], viewport[2], viewport[3]);
     if (depth_test) glEnable(GL_DEPTH_TEST);
