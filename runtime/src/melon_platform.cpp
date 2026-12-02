@@ -224,11 +224,34 @@ void Mic_Start(void*) {
 void Mic_Stop(void*) {
     if (ntr::mic_debug()) ntr::log("mic: the game closes the microphone\n");
 }
-// The microphone hears the bundled blow sample while the frontend holds its "blow" input (ntr::set_mic_blow, M, the
-// right stick's click, the Spirit Flute's L / R / X) or the sample input (N); otherwise nothing. (Not white noise: the
-// game does not take it for a breath, the Spirit Flute stays silent.)
+// The microphone. Spirit Tracks takes a sound for a breath (fn_ov000_0206fc64, on the 8-bit samples the ARM7 takes
+// at about 8 kHz) when it is loud, much of it at full scale, and the times between its rising zero crossings fall
+// about evenly into three bands: under 14 samples, 14 to 41, 42 and more. White noise crosses every sample or two
+// (all short: never a breath), the bundled recording only now and then. So the "blow" input (M, the right stick's
+// click, the Spirit Flute's L / R / X) is a full-scale square wave whose periods cycle through one of each band
+// (8, 24 and 60 game samples: still spread over two or three bands at twice or half that rate). The sample input
+// (N) plays the bundled recording. Otherwise silence (not nothing: the microphone would keep its last sample).
 int Mic_ReadInput(s16* data, int maxlength, void*) {
-    if (!ntr::mic_sample_active() && !ntr::mic_blow()) return 0;
+    if (ntr::mic_blow()) {
+        ntr::g_mic_reads += maxlength;
+        // Half periods in the DS microphone's samples (47.6 kHz: about 5.95 to a game sample at 8 kHz).
+        static constexpr int kHalf[3] = {24, 71, 179};
+        static int which = 0, left = kHalf[0];
+        static bool high = true;
+        for (int i = 0; i < maxlength; i++) {
+            data[i] = high ? 32767 : -32768;
+            if (--left == 0) {
+                if (!high) which = (which + 1) % 3;  // (a whole period done: the next band)
+                high = !high;
+                left = kHalf[which];
+            }
+        }
+        return maxlength;
+    }
+    if (!ntr::mic_sample_active()) {
+        std::memset(data, 0, sizeof(s16) * size_t(maxlength));
+        return maxlength;
+    }
     ntr::g_mic_reads += maxlength;
     // The sample is 8 kHz; the DS microphone is clocked at roughly 47.6 kHz: each source value is held for the
     // appropriate number of output samples, looping while held.

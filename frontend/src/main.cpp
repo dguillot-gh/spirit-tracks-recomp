@@ -1,8 +1,8 @@
 // The Legend of Zelda: Spirit Tracks -- native recomp, the program (PC and Android).
 //
 // One window showing one DS screen at a time (the touch screen by default), scaled to fit at the DS's aspect ratio
-// (black bars, never cropped). The mouse or a finger is the stylus. Microphone: hold M, N or BLOW (or click the right
-// stick) for the bundled blow sample (on the Spirit Flute, with the stylus held on it). Lid: hold C to close the DS.
+// (black bars, never cropped). The mouse or a finger is the stylus. Microphone: hold M or BLOW (or click the right
+// stick) to blow (on the Spirit Flute, with the stylus held on it), N for the bundled recording. Lid: hold C to close.
 // F1 or Esc opens the menu (PC); the Android app has its own (StMenu).
 // Save states: 12 slots in <data>/states (slot-NN.state, .png both screens when taken, .txt when); F5 saves to the slot
 // chosen in the menu, F8 loads it. The cartridge save (the game's own saving) is never touched by them.
@@ -2530,8 +2530,9 @@ int main(int argc, char** argv) {
             st::train::ls_held = on && SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_LEFT_STICK);
         }
         shared.fast_forward = !menu_open && keys[SDL_SCANCODE_GRAVE];
-        // The microphone: M (the key marked M, wherever the layout puts it: on AZERTY it is QWERTY's ;), N, or the
-        // right stick's click blows (the bundled blow sample, runtime/src/melon_platform.cpp).
+        // The microphone: M (the key marked M, wherever the layout puts it: on AZERTY it is QWERTY's ;) or the right
+        // stick's click blows (a breath made for the game's detector, runtime/src/melon_platform.cpp); N plays the
+        // bundled recording.
         static const SDL_Scancode key_m = SDL_GetScancodeFromKey(SDLK_M, nullptr);
         shared.blow = (!menu_open && (keys[SDL_SCANCODE_M] || (key_m != SDL_SCANCODE_UNKNOWN && keys[key_m]))) ||
                       (pad && SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_RIGHT_STICK)) || st::pad::blow.load();
