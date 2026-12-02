@@ -132,7 +132,7 @@ std::atomic<bool> map_hidden{false};
 std::atomic<int> map_dy{0};
 }  // namespace st::pad
 
-extern "C" int ffcc_join_screens;  // (melonDS, third_party/CMakeLists.txt: two-screen 3D shown joined)
+extern "C" int ffcc_join_screens;  // (melonDS, third_party/CMakeLists.txt: two-screen 3D drawn whole on one screen)
 
 namespace {
 
@@ -402,6 +402,7 @@ struct ScriptStep {
     uint32_t buttons = 0;
     int tx = -1, ty = -1;
     std::string shot;
+    std::string window_shot;  // winshot PATH: the window as shown (layout, bars), not the DS screens
     bool quit = false;
     bool blow = false;  // the microphone hears blowing
     bool view = false;  // view yaw pitch x y dolly
@@ -449,6 +450,8 @@ bool load_script(const fs::path& p, std::vector<ScriptStep>& out, std::string& e
                 if (!(ss >> v)) return error = p.string() + ":" + std::to_string(n) + ": view needs yaw pitch x y dolly", false;
         } else if (cmd == "shot") {
             std::getline(ss >> std::ws, s.shot);
+        } else if (cmd == "winshot") {
+            std::getline(ss >> std::ws, s.window_shot);
         } else if (cmd == "press" || cmd == "touch") {
             ss >> arg;
             if (cmd == "press") {
@@ -627,6 +630,7 @@ public:
             if (st.frame == f) {
                 if (st.quit) quit = true;
                 if (!st.shot.empty()) shot(st.shot);
+                if (!st.window_shot.empty()) window_shot_ = st.window_shot;
                 if (st.save_slot) s_.state_save = st.save_slot;
                 if (st.load_slot) s_.state_load = st.load_slot;
                 if (st.view) {
@@ -986,7 +990,9 @@ private:
         }
         dual_3d_ = extra > 0 && frame.gl_texture && (dual_run_ >= 4 || (dual_3d_ && dual_still_ < 3));
         st::set_dual_screen_3d(dual_3d_);
-        ffcc_join_screens = dual_3d_ ? 1 : 0;  // (closes the gap the game leaves between the two halves: third_party)
+        // (Each frame then draws the whole tall view, whichever screen engine A is on: one screen shows it, the
+        // latest picture, layout.hpp.)
+        ffcc_join_screens = dual_3d_ ? 1 : 0;
         if (extra > 0 && frame.gl_texture && (moved || dual_3d_)) gl_->hold_wide(frame);
         const auto layer_wide = [&](int layer) { return extra > 0 && (dual_3d_ || layer == frame.wide_layer); };
         const auto layer_held = [&](int layer) { return dual_3d_ && layer != frame.wide_layer; };
@@ -1038,14 +1044,16 @@ private:
                               hud_top ? frame_hud_count : 0);
         }
         if (v.bottom_shown) {
-            gl_->screen(frame, 1, v.bottom, view.smooth, extra > 0, layer_held(1));
+            // (Two-screen 3D: the whole view, engine A's picture of this frame, whichever screen it is on.)
+            if (dual_3d_) gl_->screen(frame, frame.wide_layer, v.bottom, view.smooth, true, false);
+            else gl_->screen(frame, 1, v.bottom, view.smooth, extra > 0, layer_held(1));
             const bool hud_bot = extra > 0 && frame.wide_layer == 1;
             gl_->draw_hd_text(1, v.bottom, layer_wide(1) ? extra : 0, hud_bot ? frame_hud.data() : nullptr,
                               hud_bot ? frame_hud_count : 0);
             if (!v.top_shown && view.subtitles) {
                 gl_->draw_top_subtitles_on_bottom(v.bottom, layer_wide(1) ? extra : 0, ui);
             }
-            draw_pointer(v.bottom, layer_wide(1) ? extra : 0);
+            if (!dual_3d_) draw_pointer(v.bottom, layer_wide(1) ? extra : 0);  // (two-screen 3D: no touch screen shown)
         }
         // The minimap: the screen not shown, small, where the phone's pad put it (st::pad::map_*), like a game's
         // corner map. The same picture as that screen would show, kept to its own shape inside the rectangle.
@@ -1182,6 +1190,13 @@ private:
 #else
         (void)menu_open;
 #endif
+        if (!window_shot_.empty()) {  // (a script's winshot)
+            std::vector<uint32_t> pixels;
+            int ww = 0, wh = 0;
+            if (!gl_->read_window(pixels, ww, wh) || !st::write_png(window_shot_, pixels.data(), ww, wh))
+                std::fprintf(stderr, "screenshot: cannot write %s\n", window_shot_.c_str());
+            window_shot_.clear();
+        }
         gl_->end();
     }
 
@@ -1312,6 +1327,7 @@ private:
     std::array<double, 5> camera_sent_{};  // (the view of our own last given to the runtime)
     bool smooth_cuts_sent_ = false, smooth_cuts_known_ = false;
     std::array<int, 2> cinema_sent_{0, 0};
+    std::string window_shot_;  // a script's winshot, taken when the frame is next drawn
     bool vsync_on_ = false;
     // Debugging: ST_PACE_TRACE=<file> logs every frame shown in Free mode (emulated frame, when its work began and when
     // the swap returned, its planned moment and the emulated frame's, x, blended, swap-paced; milliseconds), every

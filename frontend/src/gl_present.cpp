@@ -662,6 +662,21 @@ bool GlPresenter::read_screens(const ntr::Frame& frame, std::vector<uint32_t>& o
     return true;
 }
 
+bool GlPresenter::read_window(std::vector<uint32_t>& out, int& width, int& height) {
+    width = width_, height = height_;
+    out.resize(size_t(width_) * height_);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+    glPixelStorei(GL_PACK_ALIGNMENT, 4);
+    glReadPixels(0, 0, width_, height_, kEs ? GL_RGBA : GL_BGRA, GL_UNSIGNED_BYTE, out.data());
+    if (kEs)  // (RGBA bytes: to 0xAARRGGBB)
+        for (uint32_t& p : out) p = (p & 0xFF00FF00u) | (p & 0xFFu) << 16 | (p >> 16 & 0xFFu);
+    for (int y = 0; y < height_ / 2; y++)  // (OpenGL's rows go up)
+        std::swap_ranges(out.begin() + ptrdiff_t(y) * width_, out.begin() + ptrdiff_t(y + 1) * width_,
+                         out.begin() + ptrdiff_t(height_ - 1 - y) * width_);
+    for (uint32_t& p : out) p |= 0xFF000000u;
+    return true;
+}
+
 void set_gl_attributes() {
     SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
 #ifdef __ANDROID__

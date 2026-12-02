@@ -71,13 +71,16 @@ ffcc_patch(gpu3d_src GPU3D.cpp "bool FfccGxReplaying = false;\n"
 # A loaded save state: nothing is known of the scenes to come (the cuts' budget starts again, making none in the first).
 ffcc_patch(gpu3d_src GPU3D.cpp "void GPU3D::DoSavestate(Savestate* file) noexcept\n{\n"
   "void GPU3D::DoSavestate(Savestate* file) noexcept\n{\n    if (!file->Saving) for (FfccUVBudget& b : ffcc_uv_budget) b = FfccUVBudget{}; // ffcc patch\n")
-# Two-screen 3D shown joined (Spirit Tracks: the frontend sets ffcc_join_screens): the game splits one tall view between
-# the screens, the top one's projection shifted up by 2.19 screen heights (_21 = 8960) for the DS's gap between them.
-# Shown one above the other that gap was a seam; shifted by exactly 2 (8192) the two halves meet.
+# Two-screen 3D on one screen (Spirit Tracks: the frontend sets ffcc_join_screens): the game splits one tall view between
+# the screens, drawing one each frame, its projection shifted (_21) to that screen's half, the DS's gap between them
+# left out: in the Tower of Spirits the top one's by 2.19 screen heights (_21 = 8960) and the bottom one's not at all,
+# in the opening cutscene both by 1.16, up and down (+-4767). The frontend shows a single screen instead, so every
+# frame draws the whole view: the camera halfway between the two halves (their shifts with the gap closed, 2 screen
+# heights apart: 8192 and 0, or +-4096) and the picture zoomed out by 2, two screens' height in one.
 ffcc_patch(gpu3d_src GPU3D.cpp "                        MatrixLoad4x4(ProjMatrix, (s32*)ExecParams);\n"
-  "                        MatrixLoad4x4(ProjMatrix, (s32*)ExecParams);\n                        if (ffcc_join_screens && ProjMatrix[9] > 8192 && ProjMatrix[9] < 12288) ProjMatrix[9] = 8192; // st patch\n                        else if (ffcc_join_screens && ProjMatrix[9] < -8192 && ProjMatrix[9] > -12288) ProjMatrix[9] = -8192;\n")
+  "                        MatrixLoad4x4(ProjMatrix, (s32*)ExecParams);\n                        if (ffcc_join_screens && ProjMatrix[11] < 0 && ProjMatrix[15] == 0) // st patch: a perspective projection\n                        {\n                            const s32 v = ProjMatrix[9];\n                            const s32 shift = v > 8192 && v < 12288 ? 8192 : v < -8192 && v > -12288 ? -8192 : v > 4096 && v < 6144 ? 4096 : v < -4096 && v > -6144 ? -4096 : v;\n                            if (shift != ffcc_join_last) ffcc_join_other = ffcc_join_last, ffcc_join_last = shift; // (the other half's: the last different one)\n                            ProjMatrix[0] /= 2;\n                            ProjMatrix[5] /= 2;\n                            ProjMatrix[9] = (shift + ffcc_join_other) / 4;\n                        }\n")
 ffcc_patch(gpu3d_src GPU3D.cpp "bool FfccGxReplaying = false;\n"
-  "bool FfccGxReplaying = false;\nextern \"C\" int ffcc_join_screens = 0; // st patch: the two screens are shown joined (frontend)\n")
+  "bool FfccGxReplaying = false;\nextern \"C\" int ffcc_join_screens = 0; // st patch: two-screen 3D shown on one screen (frontend)\nstatic s32 ffcc_join_last = 0, ffcc_join_other = 0; // st patch: the two halves' shifts, the gap closed\n")
 ffcc_write_patched(gpu3d_src ${CMAKE_CURRENT_BINARY_DIR}/melonds_patched/GPU3D.cpp)
 
 # GPU3D_OpenGL.cpp: with FfccWideExtra set, the 3D texture is (256 + 2 * extra) pixels wide (a widescreen picture; the

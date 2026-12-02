@@ -58,6 +58,8 @@ public:
 
     // Both screens of `frame`, stacked (top then bottom), at the renderer's resolution, as 0xAARRGGBB rows.
     bool read_screens(const ntr::Frame& frame, std::vector<uint32_t>& out, int& width, int& height);
+    // The window as drawn so far this frame (call before end()), as 0xAARRGGBB rows, top first.
+    bool read_window(std::vector<uint32_t>& out, int& width, int& height);
 
 private:
     struct HdAtlasGlyph {
