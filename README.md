@@ -1,5 +1,13 @@
 # Spirit Tracks Recomp
 
+> **This repository has moved to [Phantom Tracks](https://github.com/dguillot-gh/phantom-tracks).**
+>
+> Spirit Tracks and Phantom Hourglass now share one repository and engine under `dguillot-gh/phantom-tracks` (see [`games/st`](https://github.com/dguillot-gh/phantom-tracks/tree/main/games/st)).
+> - **Latest Spirit Tracks downloads:** [Spirit Tracks Recomp v0.5.8 (`st-v0.5.8`)](https://github.com/dguillot-gh/phantom-tracks/releases/tag/st-v0.5.8)
+> - **Issues & updates:** [dguillot-gh/phantom-tracks](https://github.com/dguillot-gh/phantom-tracks/issues)
+>
+> This repository is kept as an archive.
+
 [![Build](https://github.com/dguillot-gh/spirit-tracks-recomp/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/dguillot-gh/spirit-tracks-recomp/actions/workflows/build.yml)
 [![Latest release](https://img.shields.io/github/v/release/dguillot-gh/spirit-tracks-recomp?include_prereleases&label=release)](https://github.com/dguillot-gh/spirit-tracks-recomp/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/dguillot-gh/spirit-tracks-recomp/total)](https://github.com/dguillot-gh/spirit-tracks-recomp/releases)
